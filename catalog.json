@@ -9,11 +9,11 @@
       "author": "Skeptic",
       "summary": "Overhaul your battlefield readability and UI with customizable Flag Units v2, dedicated Naval Flag Units, a dynamic Frontline Strength tracker with a live war overview sidebar, and full Font & Theme GUI Customization.",
       "description": "\nTake complete visual and tactical control over the map with a suite of military UI, map indicator, and interface customization features:\n\nFlag Units v2\nExpands on the vanilla flag unit system with deep visual and behavioral customization:\n• Custom \"Rout\" Indicators: Units dynamically pulse red/green when routing so you can immediately spot collapsing lines.\n• Frontline-Proportional Facing: Flags automatically orient themselves relative to the active frontline.\n• Visual Polish & Army Support: Full support for dot armies, smooth fade-in/fade-out transitions after battles, and visual improvements to reinforcements.\n\nFrontline Strength & War Sidebar\nGet an immediate read on the scale of every conflict directly on the map (calculation math is actively being fine-tuned):\n• Customizable Map Text: Displays total unit counts along each frontline with controls for text curvature, font style, frontline detection distance, and more.\n• Live War Sidebar: Built-in sidebar summarizing active wars, total unit counts, and frontline breakdowns at a glance.\n\nNaval Flag Units\n• Brings flag units to the seas with specialized mechanics and behaviors designed around naval warfare rather than standard land combat.\n\nFont & Theme GUI Customization\n• Personalize your interface with custom fonts and themes across the mod's clean, responsive C#-built UI.",
-      "download_url": "https://raw.githubusercontent.com/omarxi/solanin/main/mods/SkepticsSillierModpack.dll",
-      "sha256": null,
+      "download_url": "https://github.com/skepcsharp/skeptics-silly-modpack/releases/download/v2.3.1/SkepticsSillierModpack.dll",
+      "sha256": "6c61e2bd636aafb5806ea381c25d2b180b4c226da8bb9d6f19e5aa1cc3b2b48f",
       "install_target": "bepinex_plugins",
       "tags": [],
-      "updated_at": "2026-11-16",
+      "updated_at": "2026-12-01",
       "image_url": null,
       "previews": [
         "https://raw.githubusercontent.com/omarxi/solanin/main/mods/images/skeptics1.png",
@@ -21,7 +21,16 @@
         "https://youtu.be/GNEBVRTZb8s",
         "https://raw.githubusercontent.com/omarxi/solanin/main/mods/images/image9.png"
       ],
-      "instructions": "open menu by clicking \".\""
+      "instructions": "open menu by clicking \".\"",
+      "github_repo": "skepcsharp/skeptics-silly-modpack",
+      "github_asset_filter": null,
+      "changelog": [
+        {
+          "version": "2.3.1",
+          "date": "2026-12-01",
+          "notes": "the most recent release (2.3.1), put the .dll in BepInEx/plugins, old settings carry over\r\n** read readme for more info **"
+        }
+      ]
     },
     {
       "id": "determinism",
