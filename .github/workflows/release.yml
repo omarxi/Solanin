@@ -1,4 +1,4 @@
-name: Build & Release AppImage & Windows EXE
+name: Build & Release AppImage, Windows EXE & macOS App
 
 on:
   push:
@@ -15,10 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - name: Install Linux GUI dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev
+      - name: Run Clippy & Unit Tests
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test
       - name: Download appimagetool
         run: |
           curl -fL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
@@ -36,6 +42,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Run Unit Tests
+        run: cargo test
       - name: Build Windows EXE
         run: cargo build --release
       - name: Copy portable EXE
@@ -73,6 +81,16 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          rm -f dist/SHA256SUMS.txt
+          while IFS= read -r f; do
+            hash=$(sha256sum "$f" | awk '{print $1}')
+            name=$(basename "$f")
+            echo "$hash  $name" >> dist/SHA256SUMS.txt
+          done < <(find dist -type f \( -name 'solanin-x86_64.AppImage' -o -name 'solanin-portable.exe' -o -name 'solanin-setup.exe' -o -name 'Solanin-macos.zip' \) | sort)
+          test -s dist/SHA256SUMS.txt
+          cat dist/SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -80,4 +98,5 @@ jobs:
             dist/**/solanin-portable.exe
             dist/**/solanin-setup.exe
             dist/**/Solanin-macos.zip
+            dist/SHA256SUMS.txt
           generate_release_notes: true

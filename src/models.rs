@@ -73,6 +73,10 @@ pub struct ModEntry {
     pub user_submitted: bool,
     #[serde(default)]
     pub virustotal_url: Option<String>,
+    #[serde(default)]
+    pub github_repo: Option<String>,
+    #[serde(default)]
+    pub github_asset_filter: Option<String>,
 }
 
 /// Root structure of `catalog.json`.

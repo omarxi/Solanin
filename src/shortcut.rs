@@ -52,12 +52,10 @@ pub fn ensure_appimage_desktop_shortcut() {
         .map(|existing| existing != desktop_content)
         .unwrap_or(true);
 
-    if needs_write {
-        if std::fs::write(&desktop_file, desktop_content).is_ok() {
-            let _ = std::process::Command::new("update-desktop-database")
-                .arg(&apps_dir)
-                .output();
-        }
+    if needs_write && std::fs::write(&desktop_file, desktop_content).is_ok() {
+        let _ = std::process::Command::new("update-desktop-database")
+            .arg(&apps_dir)
+            .output();
     }
 }
 

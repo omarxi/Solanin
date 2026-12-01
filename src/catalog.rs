@@ -1,4 +1,6 @@
+use crate::github::sync_github_mods;
 use crate::models::{AppState, InstallTarget, ModCatalog, ModEntry, ReleaseNote};
+use crate::net::shared_client;
 use crate::paths::{detect_game_dir, LauncherPaths};
 use serde::Deserialize;
 use std::path::Path;
@@ -13,6 +15,8 @@ struct OfficialModOverride {
     sha256: Option<String>,
     #[serde(default)]
     changelog: Vec<ReleaseNote>,
+    #[serde(default)]
+    virustotal_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +45,28 @@ struct CommunityModRow {
     changelog: Vec<ReleaseNote>,
     #[serde(default)]
     is_official: bool,
+    #[serde(default)]
+    github_repo: Option<String>,
+    #[serde(default)]
+    github_asset_filter: Option<String>,
+}
+
+/// Atomically writes `contents` to `path` via a sibling `.tmp` file so crashes never leave a half-written JSON file.
+fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create directory '{}': {e}", parent.display()))?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, contents)
+        .map_err(|e| format!("Failed to write temporary file '{}': {e}", tmp.display()))?;
+    // On Windows, `rename` fails if the destination exists; fall back to direct write if rename fails.
+    if std::fs::rename(&tmp, path).is_err() {
+        std::fs::write(path, contents)
+            .map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(())
 }
 
 pub fn load_state(paths: &LauncherPaths) -> AppState {
@@ -63,8 +89,7 @@ pub fn load_state(paths: &LauncherPaths) -> AppState {
 pub fn save_state(paths: &LauncherPaths, state: &AppState) -> Result<(), String> {
     let json = serde_json::to_string_pretty(state)
         .map_err(|e| format!("Failed to serialize state: {e}"))?;
-    std::fs::write(&paths.state_file, json)
-        .map_err(|e| format!("Failed to write state.json: {e}"))
+    atomic_write(&paths.state_file, &json)
 }
 
 pub fn load_cached_catalog(paths: &LauncherPaths) -> Option<ModCatalog> {
@@ -90,14 +115,18 @@ pub fn fetch_catalog(url: &str, paths: &LauncherPaths) -> Result<ModCatalog, Str
         std::fs::read_to_string(Path::new(trimmed))
             .map_err(|e| format!("Failed to read local catalog file: {e}"))?
     } else {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .user_agent("Solanin/0.1")
-            .build()
-            .map_err(|e| format!("HTTP client error: {e}"))?;
+        // Append a cache-busting timestamp so GitHub Raw / CDN proxies never serve a stale catalog after publishing.
+        let unix_ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let sep = if trimmed.contains('?') { '&' } else { '?' };
+        let fetch_url = format!("{trimmed}{sep}t={unix_ts}");
 
-        let resp = client
-            .get(trimmed)
+        let resp = shared_client()
+            .get(&fetch_url)
+            .header("Cache-Control", "no-cache")
+            .timeout(Duration::from_secs(15))
             .send()
             .map_err(|e| format!("Failed to fetch catalog: {e}"))?;
 
@@ -112,86 +141,101 @@ pub fn fetch_catalog(url: &str, paths: &LauncherPaths) -> Result<ModCatalog, Str
     let mut catalog: ModCatalog =
         serde_json::from_str(&body).map_err(|e| format!("Invalid catalog JSON: {e}"))?;
 
-    // Cache the base catalog locally for offline use.
-    let _ = std::fs::write(&paths.catalog_cache_file, &body);
-
-    // Fetch optional user-submitted community mods from Supabase if configured.
+    // Merge optional official overrides & community mods from Supabase if configured.
     if let (Some(sb_url), Some(sb_key)) = (&catalog.supabase_url, &catalog.supabase_anon_key) {
         let sb_url = sb_url.trim().trim_end_matches('/');
         let sb_key = sb_key.trim();
         if !sb_url.is_empty() && !sb_key.is_empty() {
-            if let Ok(client) = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(10))
-                .user_agent("Solanin/1.0")
-                .build()
-            {
-                let ov_endpoint = format!("{sb_url}/rest/v1/official_mod_overrides?select=*");
-                if let Ok(ov_resp) = client
-                    .get(&ov_endpoint)
-                    .header("apikey", sb_key)
-                    .header("Authorization", format!("Bearer {sb_key}"))
-                    .send()
-                {
-                    if ov_resp.status().is_success() {
-                        if let Ok(overrides) = ov_resp.json::<Vec<OfficialModOverride>>() {
-                            for ov in overrides {
-                                if let Some(m) = catalog.mods.iter_mut().find(|m| m.id == ov.mod_id)
-                                {
-                                    m.version = ov.version;
-                                    m.download_url = ov.download_url;
-                                    m.sha256 = ov.sha256;
-                                    if !ov.changelog.is_empty() {
-                                        let mut merged = ov.changelog;
-                                        merged.extend(m.changelog.clone());
-                                        m.changelog = merged;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            let client = shared_client();
 
-                let endpoint = format!(
-                    "{sb_url}/rest/v1/community_mods?select=*&order=created_at.desc"
-                );
-                if let Ok(resp) = client
-                    .get(&endpoint)
-                    .header("apikey", sb_key)
-                    .header("Authorization", format!("Bearer {sb_key}"))
-                    .send()
-                {
-                    if resp.status().is_success() {
-                        if let Ok(rows) = resp.json::<Vec<CommunityModRow>>() {
-                            for r in rows {
-                                if !catalog.mods.iter().any(|m| m.id == r.id) {
-                                    catalog.mods.push(ModEntry {
-                                        id: r.id,
-                                        name: r.name,
-                                        version: r.version,
-                                        author: r.author,
-                                        summary: r.summary,
-                                        description: r.description,
-                                        instructions: r.instructions,
-                                        download_url: r.download_url,
-                                        icon_url: r.icon_url,
-                                        previews: r.previews,
-                                        image_url: None,
-                                        video_url: None,
-                                        sha256: r.sha256,
-                                        install_target: InstallTarget::BepInExPlugins,
-                                        tags: vec!["community".to_string()],
-                                        updated_at: String::new(),
-                                        changelog: r.changelog,
-                                        user_submitted: !r.is_official,
-                                        virustotal_url: r.virustotal_url,
-                                    });
+            let ov_endpoint = format!("{sb_url}/rest/v1/official_mod_overrides?select=*");
+            if let Ok(ov_resp) = client
+                .get(&ov_endpoint)
+                .timeout(Duration::from_secs(10))
+                .header("apikey", sb_key)
+                .header("Authorization", format!("Bearer {sb_key}"))
+                .send()
+            {
+                if ov_resp.status().is_success() {
+                    if let Ok(overrides) = ov_resp.json::<Vec<OfficialModOverride>>() {
+                        for ov in overrides {
+                            if let Some(m) = catalog.mods.iter_mut().find(|m| m.id == ov.mod_id) {
+                                m.version = ov.version;
+                                m.download_url = ov.download_url;
+                                m.sha256 = ov.sha256;
+                                if ov.virustotal_url.is_some() {
+                                    m.virustotal_url = ov.virustotal_url;
+                                }
+                                if !ov.changelog.is_empty() {
+                                    let mut merged = ov.changelog;
+                                    for existing_note in m.changelog.clone() {
+                                        if !merged.iter().any(|n| n.version == existing_note.version)
+                                        {
+                                            merged.push(existing_note);
+                                        }
+                                    }
+                                    m.changelog = merged;
                                 }
                             }
                         }
                     }
                 }
             }
+
+            let endpoint =
+                format!("{sb_url}/rest/v1/community_mods?select=*&order=created_at.desc");
+            if let Ok(resp) = client
+                .get(&endpoint)
+                .timeout(Duration::from_secs(10))
+                .header("apikey", sb_key)
+                .header("Authorization", format!("Bearer {sb_key}"))
+                .send()
+            {
+                if resp.status().is_success() {
+                    if let Ok(rows) = resp.json::<Vec<CommunityModRow>>() {
+                        for r in rows {
+                            if !catalog.mods.iter().any(|m| m.id == r.id) {
+                                catalog.mods.push(ModEntry {
+                                    id: r.id,
+                                    name: r.name,
+                                    version: r.version,
+                                    author: r.author,
+                                    summary: r.summary,
+                                    description: r.description,
+                                    instructions: r.instructions,
+                                    download_url: r.download_url,
+                                    icon_url: r.icon_url,
+                                    previews: r.previews,
+                                    image_url: None,
+                                    video_url: None,
+                                    sha256: r.sha256,
+                                    install_target: InstallTarget::BepInExPlugins,
+                                    tags: if r.is_official {
+                                        Vec::new()
+                                    } else {
+                                        vec!["community".to_string()]
+                                    },
+                                    updated_at: String::new(),
+                                    changelog: r.changelog,
+                                    user_submitted: !r.is_official,
+                                    virustotal_url: r.virustotal_url,
+                                    github_repo: r.github_repo,
+                                    github_asset_filter: r.github_asset_filter,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    // Sync official mods linked to a GitHub repository with their latest GitHub Releases.
+    sync_github_mods(&mut catalog.mods, &paths.github_cache_file);
+
+    // Cache the fully merged catalog locally for offline use (including community mods, overrides & GitHub releases).
+    if let Ok(serialized) = serde_json::to_string_pretty(&catalog) {
+        let _ = atomic_write(&paths.catalog_cache_file, &serialized);
     }
 
     Ok(catalog)

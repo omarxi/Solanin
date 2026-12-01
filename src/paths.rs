@@ -1,11 +1,15 @@
 use crate::models::{InstallTarget, LauncherConfig, STEAM_APP_ID};
-use directories::{BaseDirs, ProjectDirs};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use directories::BaseDirs;
+use directories::ProjectDirs;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone)]
 pub struct LauncherPaths {
     pub data_dir: PathBuf,
     pub state_file: PathBuf,
     pub catalog_cache_file: PathBuf,
+    pub github_cache_file: PathBuf,
     pub staging_root: PathBuf,
 }
 
@@ -21,6 +25,7 @@ impl LauncherPaths {
         Ok(Self {
             state_file: data_dir.join("state.json"),
             catalog_cache_file: data_dir.join("catalog_cache.json"),
+            github_cache_file: data_dir.join("github_cache.json"),
             staging_root,
             data_dir,
         })
@@ -140,5 +145,57 @@ pub fn resolve_target_dir(
     match target {
         InstallTarget::BepInExPlugins => Ok(game.join("BepInEx").join("plugins")),
         InstallTarget::GameDir => Ok(game.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_vdf_values_and_unescapes_backslashes() {
+        let vdf = r#"
+"libraryfolders"
+{
+    "0"
+    {
+        "path"      "C:\\Program Files (x86)\\Steam"
+    }
+    "1"
+    {
+        "path"      "/mnt/games/SteamLibrary"
+    }
+}
+"#;
+        let paths = extract_vdf_values(vdf, "path");
+        assert_eq!(
+            paths,
+            vec![
+                r"C:\Program Files (x86)\Steam".to_string(),
+                "/mnt/games/SteamLibrary".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn resolves_install_targets() {
+        let cfg = LauncherConfig {
+            catalog_url: String::new(),
+            game_dir: Some(PathBuf::from("/games/AoC")),
+        };
+        assert_eq!(
+            resolve_target_dir(&InstallTarget::BepInExPlugins, &cfg).unwrap(),
+            PathBuf::from("/games/AoC/BepInEx/plugins")
+        );
+        assert_eq!(
+            resolve_target_dir(&InstallTarget::GameDir, &cfg).unwrap(),
+            PathBuf::from("/games/AoC")
+        );
+
+        let empty_cfg = LauncherConfig {
+            catalog_url: String::new(),
+            game_dir: None,
+        };
+        assert!(resolve_target_dir(&InstallTarget::BepInExPlugins, &empty_cfg).is_err());
     }
 }

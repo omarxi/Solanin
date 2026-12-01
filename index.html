@@ -31,7 +31,7 @@
         "alternateName": "Solanin AoC Mod Launcher",
         "applicationCategory": "GameApplication",
         "operatingSystem": "Windows, Linux, macOS",
-        "softwareVersion": "1.2.0",
+        "softwareVersion": "2.0.0",
         "url": "https://omarxi.github.io/Solanin/",
         "downloadUrl": "https://github.com/omarxi/Solanin/releases/latest",
         "description": "A lightweight mod and plugin launcher for Ages of Conflict: World War Simulator (AoC) with automatic BepInEx installation."
@@ -409,7 +409,114 @@
       }
 
       mods = Array.isArray(baseData.mods) ? baseData.mods : [];
+      const sbUrl = (baseData.supabase_url || "").trim().replace(/\/+$/, "");
+      const sbKey = (baseData.supabase_anon_key || "").trim();
+      if (sbUrl && sbKey) {
+        try {
+          const ovRes = await fetch(`${sbUrl}/rest/v1/official_mod_overrides?select=*`, {
+            headers: { apikey: sbKey, Authorization: `Bearer ${sbKey}` }
+          });
+          if (ovRes.ok) {
+            const ovs = await ovRes.json();
+            for (const ov of ovs) {
+              const target = mods.find((m) => m.id === ov.mod_id);
+              if (target) {
+                target.version = ov.version;
+                target.download_url = ov.download_url;
+                target.sha256 = ov.sha256;
+                if (Array.isArray(ov.changelog) && ov.changelog.length) {
+                  target.changelog = [...ov.changelog, ...(target.changelog || [])];
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
       renderMods();
+      syncGitHubMods(mods).then(() => renderMods());
+    }
+
+    function normalizeGitHubRepo(input) {
+      if (!input || typeof input !== "string") return "";
+      let s = input.trim().replace(/^https?:\/\/(www\.)?github\.com\//i, "").replace(/^github\.com\//i, "");
+      s = s.split(/[?#]/)[0].replace(/^\/+|\/+$/g, "");
+      const parts = s.split("/");
+      if (parts.length < 2) return "";
+      const owner = parts[0].trim();
+      const repo = parts[1].trim().replace(/\.git$/i, "");
+      const ok = /^[a-zA-Z0-9._-]+$/;
+      if (!owner || !repo || owner === "." || owner === ".." || repo === "." || repo === "..") return "";
+      if (!ok.test(owner) || !ok.test(repo)) return "";
+      return `${owner}/${repo}`;
+    }
+
+    function selectGhAsset(assets, filter) {
+      const candidates = (assets || []).filter((a) => /\.(dll|zip)$/i.test(a.name || ""));
+      if (!candidates.length) return null;
+      const f = (filter || "").trim().toLowerCase();
+      if (f) {
+        const exact = candidates.find((a) => a.name.toLowerCase() === f);
+        if (exact) return exact;
+        const sub = candidates.find((a) => a.name.toLowerCase().includes(f));
+        if (sub) return sub;
+      }
+      return candidates.find((a) => a.name.toLowerCase().endsWith(".dll")) || candidates[0];
+    }
+
+    async function syncGitHubMods(list) {
+      const linked = list.filter((m) => !m.user_submitted && normalizeGitHubRepo(m.github_repo));
+      if (!linked.length) return;
+      const slugs = [...new Set(linked.map((m) => normalizeGitHubRepo(m.github_repo)))];
+      const bySlug = {};
+      await Promise.all(slugs.map(async (slug) => {
+        const cacheKey = "solanin_gh_" + slug;
+        try {
+          const cached = JSON.parse(sessionStorage.getItem(cacheKey) || "null");
+          if (cached && Date.now() - cached.ts < 5 * 60 * 1000 && Array.isArray(cached.releases)) {
+            bySlug[slug] = cached.releases;
+            return;
+          }
+        } catch (_) {}
+        try {
+          const res = await fetch(`https://api.github.com/repos/${slug}/releases?per_page=8`, {
+            headers: { Accept: "application/vnd.github+json" }
+          });
+          if (!res.ok) return;
+          const rels = (await res.json()).filter((r) => !r.draft);
+          bySlug[slug] = rels;
+          try { sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), releases: rels })); } catch (_) {}
+        } catch (_) {}
+      }));
+      for (const m of linked) {
+        const slug = normalizeGitHubRepo(m.github_repo);
+        m.github_repo = slug;
+        const rels = bySlug[slug];
+        if (!Array.isArray(rels) || !rels.length) continue;
+        const latest =
+          rels.find((r) => !r.prerelease && selectGhAsset(r.assets, m.github_asset_filter)) ||
+          rels.find((r) => selectGhAsset(r.assets, m.github_asset_filter)) ||
+          rels.find((r) => !r.prerelease) ||
+          rels[0];
+        const ver = String(latest.tag_name || "").trim().replace(/^v/i, "");
+        if (ver) m.version = ver;
+        if (latest.published_at) m.updated_at = latest.published_at.slice(0, 10);
+        const asset = selectGhAsset(latest.assets, m.github_asset_filter);
+        if (asset?.browser_download_url) m.download_url = asset.browser_download_url;
+        const merged = [];
+        for (const rel of rels.slice(0, 8)) {
+          const v = String(rel.tag_name || "").trim().replace(/^v/i, "");
+          if (!v || merged.some((x) => x.version === v)) continue;
+          merged.push({
+            version: v,
+            date: rel.published_at ? rel.published_at.slice(0, 10) : "",
+            notes: String(rel.body || rel.name || "").trim()
+          });
+        }
+        for (const oldNote of (Array.isArray(m.changelog) ? m.changelog : [])) {
+          if (!merged.some((x) => x.version === oldNote.version)) merged.push(oldNote);
+        }
+        if (merged.length) m.changelog = merged;
+      }
     }
 
     function firstThumb(m) {
@@ -440,7 +547,7 @@
                   <h3 class="mod-title">${escapeHtml(m.name)}</h3>
                   <div class="mod-meta">
                     v${escapeHtml(m.version)}${m.author ? " · " + escapeHtml(m.author) : ""}
-                    ${m.user_submitted ? ` · <span style="color:#f59e0b; font-weight:600;">User-Submitted</span>` : ""}
+                    ${m.user_submitted ? ` · <span style="color:#f59e0b; font-weight:600;">User-Submitted</span>` : (normalizeGitHubRepo(m.github_repo) ? ` · <span style="color:var(--blue); font-weight:600;">GitHub</span>` : "")}
                   </div>
                 </div>
               </div>
@@ -464,20 +571,32 @@
       }
 
       const mediaHtml = media.map((u) => {
-        const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(u) || u.includes("youtube.com") || u.includes("youtu.be");
+        const safe = safeUrl(u);
+        if (!safe) return "";
+        const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(safe) || safe.includes("youtube.com") || safe.includes("youtu.be");
         if (isVideo) {
-          return `<a class="btn small" href="${escapeAttr(u)}" target="_blank" rel="noopener">Watch Preview Video</a>`;
+          return `<a class="btn small" href="${escapeAttr(safe)}" target="_blank" rel="noopener">Watch Preview Video</a>`;
         }
-        return `<img src="${escapeAttr(u)}" alt="${escapeAttr(m.name)} preview" />`;
+        return `<img src="${escapeAttr(safe)}" alt="${escapeAttr(m.name)} preview" />`;
       }).join("");
 
+      const safeVt = safeUrl(m.virustotal_url);
+      const ghSlug = !m.user_submitted ? normalizeGitHubRepo(m.github_repo) : "";
+      const changelogHtml = (Array.isArray(m.changelog) && m.changelog.length)
+        ? `<div style="margin-top:14px;"><strong>What's New</strong>${ghSlug ? ` · <a href="https://github.com/${escapeAttr(ghSlug)}/releases" target="_blank" rel="noopener" style="color:var(--blue); font-size:0.86rem;">GitHub Releases ↗</a>` : ""}${m.changelog.map((c) => `
+            <div class="instr-box" style="margin-top:6px;">
+              <strong style="color:var(--blue);">v${escapeHtml(c.version)}</strong> ${c.date ? "· " + escapeHtml(c.date) : ""}
+              <div style="white-space:pre-wrap; margin-top:4px;">${escapeHtml(c.notes || "")}</div>
+            </div>`).join("")}</div>`
+        : "";
       document.getElementById("detailModal").innerHTML = `
         <div class="modal-head">
           <div>
             <h3>${escapeHtml(m.name)}</h3>
-            <div class="mod-meta">v${escapeHtml(m.version)}${m.author ? " · by " + escapeHtml(m.author) : ""}</div>
+            <div class="mod-meta">v${escapeHtml(m.version)}${m.author ? " · by " + escapeHtml(m.author) : ""}${ghSlug ? ` · <a href="https://github.com/${escapeAttr(ghSlug)}" target="_blank" rel="noopener" style="color:var(--blue);">${escapeHtml(ghSlug)}</a>` : ""}</div>
           </div>
           <div style="display:flex; gap:8px;">
+            ${ghSlug ? `<a class="btn small" href="https://github.com/${escapeAttr(ghSlug)}" target="_blank" rel="noopener">GitHub</a>` : ""}
             <button class="btn small primary" onclick="closeModal('detailBackdrop'); promptInstall(${idx})">Install</button>
             <button class="close-btn" onclick="closeModal('detailBackdrop')">Close</button>
           </div>
@@ -485,12 +604,13 @@
         ${m.user_submitted ? `
           <div class="instr-box" style="border-color:#f59e0b; color:#fbbf24;">
             <strong>User-Submitted Mod:</strong> Not verified by the Solanin author. You are responsible for anything you install.
-            ${m.virustotal_url ? ` · <a href="${escapeAttr(m.virustotal_url)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">View VirusTotal Scan</a>` : ""}
+            ${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">View VirusTotal Scan</a>` : ""}
           </div>
         ` : ""}
         ${m.instructions ? `<div class="instr-box"><strong>How to use:</strong> ${escapeHtml(m.instructions)}</div>` : ""}
         ${mediaHtml ? `<div class="gallery">${mediaHtml}</div>` : ""}
         <div class="desc-box">${escapeHtml(m.description || m.summary || "No description provided.")}</div>
+        ${changelogHtml}
       `;
       document.getElementById("detailBackdrop").classList.add("open");
     }
@@ -498,18 +618,30 @@
     function promptInstall(idx) {
       const m = mods[idx];
       if (!m) return;
-      const fileName = (m.download_url || "plugin").split("/").pop().split("?")[0] || "plugin";
+      const safeDl = safeUrl(m.download_url);
+      const safeVt = safeUrl(m.virustotal_url);
+      const ghSlug = normalizeGitHubRepo(m.github_repo);
+      const fileName = decodeURIComponent((m.download_url || "plugin").split("/").pop().split("?")[0] || "plugin");
       document.getElementById("installModal").innerHTML = `
         <div class="modal-head">
           <h3>Install ${escapeHtml(m.name)}</h3>
           <button class="close-btn" onclick="closeModal('installBackdrop')">Close</button>
         </div>
-        ${m.user_submitted ? `
+        ${ghSlug ? `
+          <div class="instr-box" style="border-color:#f59e0b; color:#fbbf24;">
+            <strong>GitHub Repository Mod:</strong> This mod downloads directly from
+            <a href="https://github.com/${escapeAttr(ghSlug)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">${escapeHtml(ghSlug)}</a>.
+            Please inspect the repository's <strong>source code</strong> and
+            <a href="https://github.com/${escapeAttr(ghSlug)}/releases" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">latest release</a>
+            before installing.
+            ${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">View VirusTotal Scan</a>` : ""}
+          </div>
+        ` : (m.user_submitted ? `
           <div class="instr-box" style="border-color:#f59e0b; color:#fbbf24;">
             <strong>Warning:</strong> This mod was submitted by a user. Solanin's author is not responsible for third-party files.
-            ${m.virustotal_url ? `<br><a href="${escapeAttr(m.virustotal_url)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">View VirusTotal Scan</a>` : ""}
+            ${safeVt ? `<br><a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">View VirusTotal Scan</a>` : ""}
           </div>
-        ` : ""}
+        ` : "")}
         <p style="margin-top:0; color:#cfd5e0; font-size:0.93rem;">
           Want to install the <strong>Solanin</strong> app instead? It automatically installs BepInEx, keeps your plugins updated, and lets you enable or disable them anytime.
         </p>
@@ -524,15 +656,30 @@
             Get Solanin (macOS)
           </a>
         </div>
-        <div class="alt-link">
-          Or <a href="${escapeAttr(m.download_url)}" target="_blank" rel="noopener">download ${escapeHtml(fileName)} directly</a> for manual install.
-        </div>
+        ${safeDl ? `
+          <div class="alt-link">
+            Or <a href="${escapeAttr(safeDl)}" target="_blank" rel="noopener">download ${escapeHtml(fileName)} directly</a> for manual install.
+          </div>
+        ` : ""}
       `;
       document.getElementById("installBackdrop").classList.add("open");
     }
 
     function closeModal(id) {
       document.getElementById(id).classList.remove("open");
+    }
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".backdrop.open").forEach((el) => el.classList.remove("open"));
+      }
+    });
+
+    function safeUrl(u) {
+      if (!u || typeof u !== "string") return "";
+      const s = u.trim();
+      if (/^https?:\/\//i.test(s) || /^(\.\/|assets\/|mods\/)/.test(s)) return s;
+      return "";
     }
 
     function escapeHtml(s) {

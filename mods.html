@@ -204,9 +204,24 @@
         <button class="close-btn" onclick="closeModal('submitBackdrop')">Close</button>
       </div>
       <p style="margin-top:0; color:var(--muted); font-size:0.86rem;">
-        Uploads are automatically scanned with VirusTotal. Flagged files are rejected.
+        Upload a <code>.dll</code>/<code>.zip</code> directly or link a public GitHub repository with Releases. All mod binaries are scanned with VirusTotal—flagged files are rejected.
       </p>
+      <div style="display:flex; gap:8px; margin-bottom:12px;">
+        <button type="button" class="btn small active" id="srcFileBtn" onclick="setSubmitSource('file')">Upload .dll / .zip</button>
+        <button type="button" class="btn small" id="srcGithubBtn" onclick="setSubmitSource('github')">Link GitHub Repo</button>
+      </div>
       <form id="submitForm" onsubmit="submitCommunityMod(event)" style="display:flex; flex-direction:column; gap:10px;">
+        <div id="submitGithubWrap" style="display:none; flex-direction:column; gap:8px; background:var(--card); border:1px solid var(--border); border-radius:8px; padding:10px;">
+          <label style="font-size:0.84rem; color:var(--muted);">GitHub Repository (<code>owner/repo</code> or full URL) *</label>
+          <div style="display:flex; gap:8px;">
+            <input class="search" style="flex:1;" id="submitGithubRepo" name="github_repo" placeholder="e.g. author/my-aoc-mod or https://github.com/author/my-aoc-mod" />
+            <button type="button" class="btn small" onclick="autofillSubmitFromGitHub()">Auto-Fill</button>
+          </div>
+          <input class="search" style="width:100%;" id="submitGithubFilter" name="github_asset_filter" placeholder="Optional asset filter (e.g. .dll or ModName — leave blank to auto-detect)" />
+          <div style="font-size:0.8rem; color:var(--muted);">
+            Your repo must have a published GitHub Release with a <code>.dll</code> or <code>.zip</code> asset. Future releases will auto-sync in Solanin.
+          </div>
+        </div>
         <input class="search" style="width:100%;" name="name" placeholder="Mod Name *" required />
         <div style="display:flex; gap:10px;">
           <input class="search" style="flex:1;" name="version" placeholder="Version (e.g. 1.0.0)" value="1.0.0" required />
@@ -215,16 +230,18 @@
         <input class="search" style="width:100%;" name="summary" placeholder="Short Summary (1-2 sentences)" />
         <textarea class="search" style="width:100%; min-height:90px; font-family:inherit;" name="description" placeholder="Full Description"></textarea>
         <input class="search" style="width:100%;" name="instructions" placeholder="How to use (e.g. Press . in-game)" />
-        <label style="font-size:0.84rem; color:var(--muted);">Mod File (.dll or .zip, max 5 MB) *</label>
-        <input type="file" name="file" accept=".dll,.zip" required style="color:var(--text);" />
-        <label style="font-size:0.84rem; color:var(--muted);">Mod Icon (optional PNG/JPG)</label>
-        <input type="file" name="icon" accept="image/*" style="color:var(--text);" />
+        <div id="submitFileWrap" style="display:flex; flex-direction:column; gap:6px;">
+          <label id="submitFileLabel" style="font-size:0.84rem; color:var(--muted);">Mod File (.dll or .zip, max 5 MB) *</label>
+          <input type="file" id="submitFileInput" name="file" accept=".dll,.zip" required style="color:var(--text);" />
+        </div>
+        <label style="font-size:0.84rem; color:var(--muted);">Mod Icon (optional PNG/JPG/WebP/GIF)</label>
+        <input type="file" name="icon" accept="image/png,image/jpeg,image/webp,image/gif" style="color:var(--text);" />
         <div id="submitPreviewWrap" style="display:none; flex-direction:column; gap:6px;">
           <label style="font-size:0.84rem; color:var(--muted);">Preview Images (up to 4, unlocked for your account)</label>
-          <input type="file" name="previews" accept="image/*" multiple style="color:var(--text);" />
+          <input type="file" name="previews" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="color:var(--text);" />
         </div>
         <label id="submitOfficialWrap" style="display:none; font-size:0.88rem; color:var(--blue); align-items:center; gap:8px;">
-          <input type="checkbox" id="submitAsOfficial" /> Publish as Official Mod (up to 25 MB)
+          <input type="checkbox" id="submitAsOfficial" onchange="updateSubmitLimitLabel()" /> Publish as Official Mod (up to 25 MB)
         </label>
         <div id="submitStatus" style="font-size:0.86rem; color:var(--muted);"></div>
         <button class="btn primary" id="submitFormBtn" type="submit">Scan with VirusTotal &amp; Submit</button>
@@ -244,8 +261,11 @@
         <input type="hidden" name="action" id="updAction" value="update" />
         <input class="search" style="width:100%;" name="version" id="updVersion" placeholder="New Version (e.g. 1.1.0) *" required />
         <textarea class="search" style="width:100%; min-height:85px; font-family:inherit;" name="notes" placeholder="What's changed / hotfixes"></textarea>
-        <label style="font-size:0.84rem; color:var(--muted);">New Mod File (.dll or .zip, max 5 MB) *</label>
-        <input type="file" name="file" accept=".dll,.zip" required style="color:var(--text);" />
+        <div id="updateGhHint" style="display:none; font-size:0.84rem; color:var(--blue); background:var(--card); border:1px solid var(--border); border-radius:7px; padding:8px 10px;">
+          This mod is linked to a GitHub repo. Leave the file empty to sync &amp; VirusTotal-scan the latest GitHub Release automatically.
+        </div>
+        <label id="updateFileLabel" style="font-size:0.84rem; color:var(--muted);">New Mod File (.dll or .zip, max 5 MB) *</label>
+        <input type="file" id="updFileInput" name="file" accept=".dll,.zip" required style="color:var(--text);" />
         <div id="updateStatus" style="font-size:0.86rem; color:var(--muted);"></div>
         <button class="btn primary" id="updateFormBtn" type="submit">Scan &amp; Publish Update</button>
       </form>
@@ -341,7 +361,14 @@
         myModsBtn.style.display = "none";
         userLabel.style.display = "none";
         signOutBtn.style.display = "none";
-        userPerms = { can_upload_images: false, assigned_official_mod_ids: [] };
+        userPerms = { can_upload_images: false, can_publish_official: false, assigned_official_mod_ids: [] };
+        const wrap = document.getElementById("submitPreviewWrap");
+        if (wrap) wrap.style.display = "none";
+        const offWrap = document.getElementById("submitOfficialWrap");
+        if (offWrap) offWrap.style.display = "none";
+        const cb = document.getElementById("submitAsOfficial");
+        if (cb) cb.checked = false;
+        updateSubmitLimitLabel();
       }
       renderMods();
     }
@@ -420,6 +447,90 @@
         } catch (_) {}
       }
       renderMods();
+      syncGitHubMods(mods).then(() => renderMods());
+    }
+
+    function normalizeGitHubRepo(input) {
+      if (!input || typeof input !== "string") return "";
+      let s = input.trim().replace(/^https?:\/\/(www\.)?github\.com\//i, "").replace(/^github\.com\//i, "");
+      s = s.split(/[?#]/)[0].replace(/^\/+|\/+$/g, "");
+      const parts = s.split("/");
+      if (parts.length < 2) return "";
+      const owner = parts[0].trim();
+      const repo = parts[1].trim().replace(/\.git$/i, "");
+      const ok = /^[a-zA-Z0-9._-]+$/;
+      if (!owner || !repo || owner === "." || owner === ".." || repo === "." || repo === "..") return "";
+      if (!ok.test(owner) || !ok.test(repo)) return "";
+      return `${owner}/${repo}`;
+    }
+
+    function selectGhAsset(assets, filter) {
+      const candidates = (assets || []).filter((a) => /\.(dll|zip)$/i.test(a.name || ""));
+      if (!candidates.length) return null;
+      const f = (filter || "").trim().toLowerCase();
+      if (f) {
+        const exact = candidates.find((a) => a.name.toLowerCase() === f);
+        if (exact) return exact;
+        const sub = candidates.find((a) => a.name.toLowerCase().includes(f));
+        if (sub) return sub;
+      }
+      return candidates.find((a) => a.name.toLowerCase().endsWith(".dll")) || candidates[0];
+    }
+
+    async function syncGitHubMods(list) {
+      const linked = list.filter((m) => normalizeGitHubRepo(m.github_repo));
+      if (!linked.length) return;
+      const slugs = [...new Set(linked.map((m) => normalizeGitHubRepo(m.github_repo)))];
+      const bySlug = {};
+      await Promise.all(slugs.map(async (slug) => {
+        const cacheKey = "solanin_gh_" + slug;
+        try {
+          const cached = JSON.parse(sessionStorage.getItem(cacheKey) || "null");
+          if (cached && Date.now() - cached.ts < 5 * 60 * 1000 && Array.isArray(cached.releases)) {
+            bySlug[slug] = cached.releases;
+            return;
+          }
+        } catch (_) {}
+        try {
+          const res = await fetch(`https://api.github.com/repos/${slug}/releases?per_page=8`, {
+            headers: { Accept: "application/vnd.github+json" }
+          });
+          if (!res.ok) return;
+          const rels = (await res.json()).filter((r) => !r.draft);
+          bySlug[slug] = rels;
+          try { sessionStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), releases: rels })); } catch (_) {}
+        } catch (_) {}
+      }));
+      for (const m of linked) {
+        const slug = normalizeGitHubRepo(m.github_repo);
+        m.github_repo = slug;
+        const rels = bySlug[slug];
+        if (!Array.isArray(rels) || !rels.length) continue;
+        const latest =
+          rels.find((r) => !r.prerelease && selectGhAsset(r.assets, m.github_asset_filter)) ||
+          rels.find((r) => selectGhAsset(r.assets, m.github_asset_filter)) ||
+          rels.find((r) => !r.prerelease) ||
+          rels[0];
+        const ver = String(latest.tag_name || "").trim().replace(/^v/i, "");
+        if (ver) m.version = ver;
+        if (latest.published_at) m.updated_at = latest.published_at.slice(0, 10);
+        const asset = selectGhAsset(latest.assets, m.github_asset_filter);
+        if (asset?.browser_download_url) m.download_url = asset.browser_download_url;
+        const merged = [];
+        for (const rel of rels.slice(0, 8)) {
+          const v = String(rel.tag_name || "").trim().replace(/^v/i, "");
+          if (!v || merged.some((x) => x.version === v)) continue;
+          merged.push({
+            version: v,
+            date: rel.published_at ? rel.published_at.slice(0, 10) : "",
+            notes: String(rel.body || rel.name || "").trim()
+          });
+        }
+        for (const oldNote of (Array.isArray(m.changelog) ? m.changelog : [])) {
+          if (!merged.some((x) => x.version === oldNote.version)) merged.push(oldNote);
+        }
+        if (merged.length) m.changelog = merged;
+      }
     }
 
     function setFilter(f) {
@@ -440,11 +551,11 @@
     }
 
     function firstThumb(m) {
-      if (m.icon_url) return m.icon_url;
-      if (m.image_url) return m.image_url;
+      if (safeUrl(m.icon_url)) return safeUrl(m.icon_url);
+      if (safeUrl(m.image_url)) return safeUrl(m.image_url);
       if (Array.isArray(m.previews)) {
-        const img = m.previews.find((u) => !/\.(mp4|webm|mov)(\?|$)/i.test(u) && !u.includes("youtube.com") && !u.includes("youtu.be"));
-        if (img) return img;
+        const img = m.previews.find((u) => safeUrl(u) && !/\.(mp4|webm|mov)(\?|$)/i.test(u) && !u.includes("youtube.com") && !u.includes("youtu.be"));
+        if (img) return safeUrl(img);
       }
       return "assets/icon.png";
     }
@@ -486,6 +597,7 @@
                   <div class="mod-meta">
                     v${escapeHtml(m.version)}${m.author ? " · " + escapeHtml(m.author) : ""}
                     ${m.user_submitted ? ` · <strong style="color:var(--amber);">COMMUNITY UPLOADED</strong>` : ""}
+                    ${normalizeGitHubRepo(m.github_repo) ? ` · <strong style="color:var(--blue);">GitHub</strong>` : ""}
                   </div>
                 </div>
               </div>
@@ -508,27 +620,32 @@
         if (u && !media.includes(u)) media.push(u);
       }
       const mediaHtml = media.map((u) => {
-        const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(u) || u.includes("youtube.com") || u.includes("youtu.be");
+        const safe = safeUrl(u);
+        if (!safe) return "";
+        const isVideo = /\.(mp4|webm|mov)(\?|$)/i.test(safe) || safe.includes("youtube.com") || safe.includes("youtu.be");
         return isVideo
-          ? `<a class="btn small" href="${escapeAttr(u)}" target="_blank" rel="noopener">Watch Preview Video</a>`
-          : `<img src="${escapeAttr(u)}" alt="${escapeAttr(m.name)} preview" />`;
+          ? `<a class="btn small" href="${escapeAttr(safe)}" target="_blank" rel="noopener">Watch Preview Video</a>`
+          : `<img src="${escapeAttr(safe)}" alt="${escapeAttr(m.name)} preview" />`;
       }).join("");
 
+      const ghSlug = normalizeGitHubRepo(m.github_repo);
       const changelogHtml = (Array.isArray(m.changelog) && m.changelog.length)
-        ? `<div style="margin-top:14px;"><strong>What's New</strong>${m.changelog.map((c) => `
+        ? `<div style="margin-top:14px;"><strong>What's New</strong>${ghSlug ? ` · <a href="https://github.com/${escapeAttr(ghSlug)}/releases" target="_blank" rel="noopener" style="color:var(--blue); font-size:0.86rem;">GitHub Releases ↗</a>` : ""}${m.changelog.map((c) => `
             <div class="instr-box" style="margin-top:6px;">
               <strong style="color:var(--blue);">v${escapeHtml(c.version)}</strong> ${c.date ? "· " + escapeHtml(c.date) : ""}
               <div style="white-space:pre-wrap; margin-top:4px;">${escapeHtml(c.notes || "")}</div>
             </div>`).join("")}</div>`
         : "";
 
+      const safeVt = safeUrl(m.virustotal_url);
       document.getElementById("detailModal").innerHTML = `
         <div class="modal-head">
           <div>
             <h3>${escapeHtml(m.name)}</h3>
-            <div class="mod-meta">v${escapeHtml(m.version)}${m.author ? " · by " + escapeHtml(m.author) : ""}</div>
+            <div class="mod-meta">v${escapeHtml(m.version)}${m.author ? " · by " + escapeHtml(m.author) : ""}${ghSlug ? ` · <a href="https://github.com/${escapeAttr(ghSlug)}" target="_blank" rel="noopener" style="color:var(--blue);">${escapeHtml(ghSlug)}</a>` : ""}</div>
           </div>
           <div style="display:flex; gap:8px;">
+            ${ghSlug ? `<a class="btn small" href="https://github.com/${escapeAttr(ghSlug)}" target="_blank" rel="noopener">GitHub</a>` : ""}
             <button class="btn small primary" onclick="closeModal('detailBackdrop'); promptInstall(${idx})">Install</button>
             <button class="close-btn" onclick="closeModal('detailBackdrop')">Close</button>
           </div>
@@ -536,7 +653,7 @@
         ${m.user_submitted ? `
           <div style="margin-bottom:10px;">
             <strong style="color:var(--amber);">COMMUNITY UPLOADED</strong>
-            ${m.virustotal_url ? ` · <a href="${escapeAttr(m.virustotal_url)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">VirusTotal Scan</a>` : ""}
+            ${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">VirusTotal Scan</a>` : ""}
           </div>
         ` : ""}
         ${m.instructions ? `<div class="instr-box"><strong>How to use:</strong> ${escapeHtml(m.instructions)}</div>` : ""}
@@ -550,23 +667,38 @@
     function promptInstall(idx) {
       const m = mods[idx];
       if (!m) return;
-      const fileName = (m.download_url || "plugin").split("/").pop().split("?")[0] || "plugin";
+      const safeDl = safeUrl(m.download_url);
+      const safeVt = safeUrl(m.virustotal_url);
+      const ghSlug = normalizeGitHubRepo(m.github_repo);
+      const fileName = decodeURIComponent((m.download_url || "plugin").split("/").pop().split("?")[0] || "plugin");
       document.getElementById("installModal").innerHTML = `
         <div class="modal-head">
           <h3>Install ${escapeHtml(m.name)}</h3>
           <button class="close-btn" onclick="closeModal('installBackdrop')">Close</button>
         </div>
-        ${m.user_submitted ? `<div style="margin-bottom:10px;"><strong style="color:var(--amber);">COMMUNITY UPLOADED</strong>${m.virustotal_url ? ` · <a href="${escapeAttr(m.virustotal_url)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">VirusTotal</a>` : ""}</div>` : ""}
+        ${ghSlug ? `
+          <div class="instr-box" style="border-color:var(--amber); color:#fbbf24;">
+            <strong>GitHub Repository Mod:</strong> This mod downloads directly from
+            <a href="https://github.com/${escapeAttr(ghSlug)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">${escapeHtml(ghSlug)}</a>.
+            Please review the repository's <strong>source code</strong> and
+            <a href="https://github.com/${escapeAttr(ghSlug)}/releases" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">latest release</a>
+            before installing.
+            ${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">VirusTotal Scan</a>` : ""}
+          </div>
+        ` : (m.user_submitted ? `<div style="margin-bottom:10px;"><strong style="color:var(--amber);">COMMUNITY UPLOADED</strong>${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">VirusTotal</a>` : ""}</div>` : "")}
         <p style="margin-top:0; color:#cfd5e0; font-size:0.93rem;">
           Want to install the <strong>Solanin</strong> app instead? It automatically installs BepInEx, keeps your plugins updated, and lets you enable or disable them anytime.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap; margin: 14px 0;">
           <a class="btn primary" href="https://github.com/omarxi/Solanin/releases/latest/download/solanin-setup.exe">Get Solanin (Windows)</a>
           <a class="btn" href="https://github.com/omarxi/Solanin/releases/latest/download/solanin-x86_64.AppImage">Get Solanin (Linux)</a>
+          <a class="btn" href="https://github.com/omarxi/Solanin/releases/latest/download/Solanin-macos.zip">Get Solanin (macOS)</a>
         </div>
-        <div class="alt-link">
-          Or <a href="${escapeAttr(m.download_url)}" target="_blank" rel="noopener">download ${escapeHtml(fileName)} directly</a> for manual install.
-        </div>
+        ${safeDl ? `
+          <div class="alt-link">
+            Or <a href="${escapeAttr(safeDl)}" target="_blank" rel="noopener">download ${escapeHtml(fileName)} directly</a> for manual install.
+          </div>
+        ` : ""}
       `;
       document.getElementById("installBackdrop").classList.add("open");
     }
@@ -586,7 +718,10 @@
       if (!mine.length) {
         listEl.innerHTML = `<p style="color:var(--muted); margin:8px 0;">You haven't released or been assigned any mods yet.</p>`;
       } else {
-        listEl.innerHTML = mine.map(({ m, idx }) => `
+        listEl.innerHTML = mine.map(({ m, idx }) => {
+          const isOwned = m.owner_id === currentSession.user.id;
+          const safeVt = safeUrl(m.virustotal_url);
+          return `
           <div class="mod-card" style="flex-direction:row; align-items:center; flex-wrap:wrap;">
             <div style="flex:1; min-width:200px;">
               <div class="mod-top">
@@ -595,18 +730,19 @@
                   <h4 class="mod-title">${escapeHtml(m.name)}</h4>
                   <div class="mod-meta">
                     v${escapeHtml(m.version)}
-                    ${!m.user_submitted ? ` · <strong style="color:var(--blue);">Assigned Official</strong>` : ""}
-                    ${m.virustotal_url ? ` · <a href="${escapeAttr(m.virustotal_url)}" target="_blank" rel="noopener" style="color:var(--blue);">VirusTotal</a>` : ""}
+                    ${!m.user_submitted ? ` · <strong style="color:var(--blue);">${isOwned ? "Official" : "Assigned Official"}</strong>` : ""}
+                    ${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue);">VirusTotal</a>` : ""}
                   </div>
                 </div>
               </div>
             </div>
             <div class="mod-actions">
               <button class="btn small" onclick="closeModal('myModsBackdrop'); openUpdateModal(${idx})">Release Update</button>
-              ${m.user_submitted ? `<button class="btn small" style="border-color:#ef4444; color:#f87171;" onclick="deleteOwnMod(${idx})">Delete</button>` : ""}
+              ${isOwned ? `<button class="btn small" style="border-color:#ef4444; color:#f87171;" onclick="deleteOwnMod(${idx})">Delete</button>` : ""}
             </div>
           </div>
-        `).join("");
+        `;
+        }).join("");
       }
       document.getElementById("myModsBackdrop").classList.add("open");
     }
@@ -649,11 +785,82 @@
       updateAuthUI();
     }
 
+    let submitSourceMode = "file";
+
+    function setSubmitSource(mode) {
+      submitSourceMode = mode === "github" ? "github" : "file";
+      document.getElementById("srcFileBtn")?.classList.toggle("active", submitSourceMode === "file");
+      document.getElementById("srcGithubBtn")?.classList.toggle("active", submitSourceMode === "github");
+      const fileWrap = document.getElementById("submitFileWrap");
+      const ghWrap = document.getElementById("submitGithubWrap");
+      const fileInput = document.getElementById("submitFileInput");
+      const ghInput = document.getElementById("submitGithubRepo");
+      if (fileWrap) fileWrap.style.display = submitSourceMode === "file" ? "flex" : "none";
+      if (ghWrap) ghWrap.style.display = submitSourceMode === "github" ? "flex" : "none";
+      if (fileInput) {
+        fileInput.required = submitSourceMode === "file";
+        if (submitSourceMode === "github") fileInput.value = "";
+      }
+      if (ghInput) {
+        ghInput.required = submitSourceMode === "github";
+        if (submitSourceMode === "file") ghInput.value = "";
+      }
+    }
+
+    async function autofillSubmitFromGitHub() {
+      const form = document.getElementById("submitForm");
+      const status = document.getElementById("submitStatus");
+      const raw = document.getElementById("submitGithubRepo")?.value || "";
+      const slug = normalizeGitHubRepo(raw);
+      if (!slug) {
+        status.style.color = "#f87171";
+        status.textContent = "Enter a valid GitHub repo first (e.g. owner/repo).";
+        return;
+      }
+      document.getElementById("submitGithubRepo").value = slug;
+      status.style.color = "var(--muted)";
+      status.textContent = `Fetching info from ${slug}...`;
+      try {
+        const [repoRes, relRes] = await Promise.all([
+          fetch(`https://api.github.com/repos/${slug}`, { headers: { Accept: "application/vnd.github+json" } }),
+          fetch(`https://api.github.com/repos/${slug}/releases?per_page=5`, { headers: { Accept: "application/vnd.github+json" } })
+        ]);
+        if (!repoRes.ok) throw new Error(`Repository "${slug}" not found (HTTP ${repoRes.status}).`);
+        const repo = await repoRes.json();
+        const rels = relRes.ok ? (await relRes.json()).filter((r) => !r.draft) : [];
+        const latest = rels.find((r) => !r.prerelease) || rels[0];
+
+        if (!form.name.value.trim()) form.name.value = (repo.name || "").replace(/[-_]+/g, " ").trim();
+        if (!form.author.value.trim()) form.author.value = repo.owner?.login || slug.split("/")[0];
+        if (!form.summary.value.trim() && repo.description) form.summary.value = repo.description;
+        if (!form.description.value.trim() && repo.description) form.description.value = repo.description;
+        if (latest?.tag_name) form.version.value = String(latest.tag_name).replace(/^v/i, "") || "1.0.0";
+
+        const filter = document.getElementById("submitGithubFilter")?.value || "";
+        const asset = latest ? selectGhAsset(latest.assets, filter) : null;
+        status.style.color = asset ? "var(--green)" : "var(--amber)";
+        status.textContent = asset
+          ? `Found release v${form.version.value} (${asset.name})! Review the fields and click Submit.`
+          : "Repo found, but no .dll/.zip release asset was detected yet. Make sure you have a published GitHub Release.";
+      } catch (e) {
+        status.style.color = "#f87171";
+        status.textContent = e.message;
+      }
+    }
+
+    function updateSubmitLimitLabel() {
+      const asOfficial = Boolean(document.getElementById("submitAsOfficial")?.checked);
+      const lbl = document.getElementById("submitFileLabel");
+      if (lbl) lbl.textContent = `Mod File (.dll or .zip, max ${asOfficial ? 25 : 5} MB) *`;
+    }
+
     function openSubmitModal() {
       if (!currentSession?.access_token) {
         openAuthModal();
         return;
       }
+      setSubmitSource("file");
+      updateSubmitLimitLabel();
       document.getElementById("submitStatus").innerHTML = "";
       document.getElementById("submitBackdrop").classList.add("open");
     }
@@ -661,10 +868,27 @@
     function openUpdateModal(idx) {
       const m = mods[idx];
       if (!m) return;
+      const isOwnedInCommunityTable = Boolean(currentSession?.user && m.owner_id === currentSession.user.id);
+      const isOfficialLimit = !m.user_submitted || Boolean(m.is_official);
+      const hasGhRepo = Boolean(isOwnedInCommunityTable && normalizeGitHubRepo(m.github_repo));
       document.getElementById("updateTitle").textContent = `Update ${m.name}`;
       document.getElementById("updModId").value = m.id;
-      document.getElementById("updAction").value = m.user_submitted ? "update" : "update_official";
+      document.getElementById("updAction").value = isOwnedInCommunityTable ? "update" : "update_official";
       document.getElementById("updVersion").value = m.version;
+      const ghHint = document.getElementById("updateGhHint");
+      if (ghHint) ghHint.style.display = hasGhRepo ? "block" : "none";
+      const fileInp = document.getElementById("updFileInput");
+      if (fileInp) {
+        fileInp.required = !hasGhRepo;
+        fileInp.value = "";
+      }
+      const lbl = document.getElementById("updateFileLabel");
+      if (lbl) {
+        lbl.textContent = hasGhRepo
+          ? `Optional Replacement File (.dll or .zip, max ${isOfficialLimit ? 25 : 5} MB)`
+          : `New Mod File (.dll or .zip, max ${isOfficialLimit ? 25 : 5} MB) *`;
+      }
+      document.getElementById("updateForm").dataset.maxMb = isOfficialLimit ? "25" : "5";
       document.getElementById("updateStatus").textContent = "";
       document.getElementById("updateBackdrop").classList.add("open");
     }
@@ -677,17 +901,31 @@
       const status = document.getElementById("submitStatus");
       btn.disabled = true;
       status.style.color = "var(--muted)";
-      status.textContent = "Uploading & scanning with VirusTotal (this may take ~15s)...";
+      status.textContent = submitSourceMode === "github"
+        ? "Fetching latest GitHub Release & scanning with VirusTotal (this may take ~15s)..."
+        : "Uploading & scanning with VirusTotal (this may take ~15s)...";
 
       try {
         if (!currentSession?.access_token) throw new Error("Please sign in first.");
         const asOfficial = Boolean(document.getElementById("submitAsOfficial")?.checked);
         const maxBytes = (asOfficial ? 25 : 5) * 1024 * 1024;
-        const file = form.file?.files?.[0];
-        if (file && file.size > maxBytes) {
-          throw new Error(`File is larger than the ${asOfficial ? 25 : 5} MB limit.`);
+        if (submitSourceMode === "github") {
+          const slug = normalizeGitHubRepo(document.getElementById("submitGithubRepo")?.value || "");
+          if (!slug) throw new Error("Enter a valid GitHub repo (e.g. owner/repo).");
+          document.getElementById("submitGithubRepo").value = slug;
+        } else {
+          const file = form.file?.files?.[0];
+          if (file && file.size > maxBytes) {
+            throw new Error(`File is larger than the ${asOfficial ? 25 : 5} MB limit.`);
+          }
         }
         const fd = new FormData(form);
+        if (submitSourceMode === "file") {
+          fd.delete("github_repo");
+          fd.delete("github_asset_filter");
+        } else {
+          fd.delete("file");
+        }
         fd.append("action", "create");
         fd.append("as_official", asOfficial ? "true" : "false");
         const res = await fetch(`${supabaseUrl}/functions/v1/submit-mod`, {
@@ -723,10 +961,10 @@
       try {
         if (!currentSession?.access_token) throw new Error("Please sign in first.");
         const file = form.file?.files?.[0];
-        const isOfficial = form.action?.value === "update_official";
-        const maxBytes = (isOfficial ? 25 : 5) * 1024 * 1024;
+        const maxMb = Number(form.dataset.maxMb || (form.action?.value === "update_official" ? 25 : 5));
+        const maxBytes = maxMb * 1024 * 1024;
         if (file && file.size > maxBytes) {
-          throw new Error(`File is larger than the ${isOfficial ? 25 : 5} MB limit.`);
+          throw new Error(`File is larger than the ${maxMb} MB limit.`);
         }
         const fd = new FormData(form);
         const res = await fetch(`${supabaseUrl}/functions/v1/submit-mod`, {
@@ -738,6 +976,10 @@
         if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
         status.style.color = "var(--green)";
         status.textContent = "Update published!";
+        try {
+          const updatedSlug = normalizeGitHubRepo(data?.mod?.github_repo);
+          if (updatedSlug) sessionStorage.removeItem("solanin_gh_" + updatedSlug);
+        } catch (_) {}
         form.reset();
         await loadCatalog();
         setTimeout(() => closeModal("updateBackdrop"), 1000);
@@ -775,6 +1017,17 @@
 
     function closeModal(id) {
       document.getElementById(id).classList.remove("open");
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        document.querySelectorAll(".backdrop.open").forEach((el) => el.classList.remove("open"));
+      }
+    });
+    function safeUrl(u) {
+      if (!u || typeof u !== "string") return "";
+      const s = u.trim();
+      if (/^https?:\/\//i.test(s) || /^(\.\/|assets\/|mods\/)/.test(s)) return s;
+      return "";
     }
     function escapeHtml(s) {
       return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

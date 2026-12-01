@@ -1,4 +1,5 @@
 use crate::models::{AppState, InstallTarget, InstalledMod, LauncherConfig, ModCatalog, ModEntry};
+use crate::net::download_bytes_limited;
 use crate::paths::{resolve_target_dir, LauncherPaths};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -8,8 +9,14 @@ use std::time::Duration;
 use walkdir::WalkDir;
 use zip::ZipArchive;
 
+/// Maximum mod archive/DLL download size (256 MB).
+const MAX_MOD_DOWNLOAD_BYTES: usize = 256 * 1024 * 1024;
+/// Maximum BepInEx archive download size (64 MB).
+const MAX_BEPINEX_DOWNLOAD_BYTES: usize = 64 * 1024 * 1024;
+
 fn sanitize_id(id: &str) -> String {
-    id.chars()
+    let cleaned: String = id
+        .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
                 c
@@ -17,33 +24,12 @@ fn sanitize_id(id: &str) -> String {
                 '_'
             }
         })
-        .collect()
-}
-
-fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
-    if let Some(local) = url.strip_prefix("file://") {
-        return std::fs::read(local)
-            .map_err(|e| format!("Failed to read local mod file '{local}': {e}"));
+        .collect();
+    if cleaned.is_empty() || cleaned.chars().all(|c| c == '_') {
+        "plugin".to_string()
+    } else {
+        cleaned
     }
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent("Solanin/0.1")
-        .build()
-        .map_err(|e| format!("HTTP client error: {e}"))?;
-
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("Download failed: {e}"))?;
-
-    if !resp.status().is_success() {
-        return Err(format!("Download failed with HTTP {}", resp.status()));
-    }
-
-    resp.bytes()
-        .map(|b| b.to_vec())
-        .map_err(|e| format!("Failed to read download stream: {e}"))
 }
 
 fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<(), String> {
@@ -105,12 +91,21 @@ fn extract_zip(bytes: &[u8], dest: &Path) -> Result<(), String> {
 
 fn filename_from_url(url: &str, fallback_id: &str) -> String {
     let without_query = url.split('?').next().unwrap_or(url);
-    without_query
+    let raw = without_query
         .rsplit(&['/', '\\'][..])
         .next()
         .filter(|s| !s.is_empty())
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| format!("{fallback_id}.bin"))
+        .map(|s| s.replace("%20", " "))
+        .unwrap_or_else(|| format!("{fallback_id}.bin"));
+
+    // Strip any unsafe path characters so a weird URL can never escape staging_dir.
+    let safe = Path::new(&raw)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .map(str::to_string);
+
+    safe.unwrap_or_else(|| format!("{fallback_id}.bin"))
 }
 
 pub fn install_mod(
@@ -119,27 +114,31 @@ pub fn install_mod(
     config: &LauncherConfig,
     existing: Option<&InstalledMod>,
 ) -> Result<InstalledMod, String> {
-    // If updating/reinstalling an already-enabled mod, remove old deployed files first.
-    if let Some(prev) = existing {
-        if prev.enabled {
-            let mut prev_clone = prev.clone();
-            disable_mod(&mut prev_clone)?;
-        }
-    }
+    // Fail fast if the game folder is not configured before downloading anything.
+    let _target_dir = resolve_target_dir(&entry.install_target, config)?;
 
-    let bytes = download_bytes(&entry.download_url)?;
+    // 1. Download & verify integrity BEFORE touching any currently installed files.
+    let bytes = download_bytes_limited(
+        &entry.download_url,
+        MAX_MOD_DOWNLOAD_BYTES,
+        Duration::from_secs(120),
+        true,
+    )?;
     if let Some(ref sha) = entry.sha256 {
         verify_sha256(&bytes, sha)?;
     }
 
+    // 2. Extract/stage into a temporary staging folder first so failures leave old files untouched.
     let safe_id = sanitize_id(&entry.id);
-    let staging_dir = paths.staging_root.join(&safe_id);
-    if staging_dir.exists() {
-        std::fs::remove_dir_all(&staging_dir)
-            .map_err(|e| format!("Failed to clean staging dir: {e}"))?;
+    std::fs::create_dir_all(&paths.staging_root)
+        .map_err(|e| format!("Failed to create staging root: {e}"))?;
+
+    let tmp_staging = paths.staging_root.join(format!("{safe_id}.staging.tmp"));
+    if tmp_staging.exists() {
+        let _ = std::fs::remove_dir_all(&tmp_staging);
     }
-    std::fs::create_dir_all(&staging_dir)
-        .map_err(|e| format!("Failed to create staging dir: {e}"))?;
+    std::fs::create_dir_all(&tmp_staging)
+        .map_err(|e| format!("Failed to create temporary staging dir: {e}"))?;
 
     let is_zip = bytes.starts_with(b"PK\x03\x04")
         || entry
@@ -150,13 +149,41 @@ pub fn install_mod(
             .to_lowercase()
             .ends_with(".zip");
 
-    if is_zip {
-        extract_zip(&bytes, &staging_dir)?;
+    let stage_result = if is_zip {
+        extract_zip(&bytes, &tmp_staging)
     } else {
         let fname = filename_from_url(&entry.download_url, &safe_id);
-        let dest = staging_dir.join(fname);
-        std::fs::write(&dest, &bytes)
-            .map_err(|e| format!("Failed to write staged mod file: {e}"))?;
+        let dest = tmp_staging.join(fname);
+        std::fs::write(&dest, &bytes).map_err(|e| format!("Failed to write staged mod file: {e}"))
+    };
+
+    if let Err(err) = stage_result {
+        let _ = std::fs::remove_dir_all(&tmp_staging);
+        return Err(err);
+    }
+
+    // 3. New files are verified & staged. Now safely remove old deployed files if updating.
+    let was_enabled = existing.map(|p| p.enabled).unwrap_or(true);
+    if let Some(prev) = existing {
+        if prev.enabled {
+            let mut prev_clone = prev.clone();
+            disable_mod(&mut prev_clone)?;
+        }
+    }
+
+    let staging_dir = paths.staging_root.join(&safe_id);
+    if staging_dir.exists() {
+        std::fs::remove_dir_all(&staging_dir)
+            .map_err(|e| format!("Failed to clean staging dir: {e}"))?;
+    }
+    std::fs::rename(&tmp_staging, &staging_dir)
+        .map_err(|e| format!("Failed to finalize staging dir: {e}"))?;
+
+    // Clean up legacy v1.x staging directory (e.g. `data_dir/mods/<id>`) if it moved.
+    if let Some(prev) = existing {
+        if prev.staging_dir != staging_dir && prev.staging_dir.exists() {
+            let _ = std::fs::remove_dir_all(&prev.staging_dir);
+        }
     }
 
     let mut installed = InstalledMod {
@@ -172,7 +199,9 @@ pub fn install_mod(
         deployed_files: Vec::new(),
     };
 
-    enable_mod(&mut installed, config)?;
+    if was_enabled {
+        enable_mod(&mut installed, config)?;
+    }
     Ok(installed)
 }
 
@@ -182,8 +211,12 @@ pub fn enable_mod(installed: &mut InstalledMod, config: &LauncherConfig) -> Resu
     }
 
     let target_dir = resolve_target_dir(&installed.install_target, config)?;
-    std::fs::create_dir_all(&target_dir)
-        .map_err(|e| format!("Failed to create target directory '{}': {e}", target_dir.display()))?;
+    std::fs::create_dir_all(&target_dir).map_err(|e| {
+        format!(
+            "Failed to create target directory '{}': {e}",
+            target_dir.display()
+        )
+    })?;
 
     let mut deployed: Vec<PathBuf> = Vec::new();
 
@@ -244,20 +277,21 @@ pub fn is_bepinex_installed(game_dir: &Path) -> bool {
 
 pub fn install_bepinex(game_dir: &Path) -> Result<(), String> {
     if !game_dir.exists() {
-        return Err(format!("Game folder does not exist: {}", game_dir.display()));
+        return Err(format!(
+            "Game folder does not exist: {}",
+            game_dir.display()
+        ));
     }
 
     let is_linux_native = game_dir.join("Ages of Conflict.x86_64").exists();
     let macos_app_name = if cfg!(target_os = "macos") {
-        std::fs::read_dir(game_dir)
-            .ok()
-            .and_then(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .find(|p| p.is_dir() && p.extension().and_then(|s| s.to_str()) == Some("app"))
-                    .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_string))
-            })
+        std::fs::read_dir(game_dir).ok().and_then(|entries| {
+            entries
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| p.is_dir() && p.extension().and_then(|s| s.to_str()) == Some("app"))
+                .and_then(|p| p.file_name().and_then(|s| s.to_str()).map(str::to_string))
+        })
     } else {
         None
     };
@@ -270,7 +304,7 @@ pub fn install_bepinex(game_dir: &Path) -> Result<(), String> {
         BEPINEX_WIN_URL
     };
 
-    let bytes = download_bytes(url)?;
+    let bytes = download_bytes_limited(url, MAX_BEPINEX_DOWNLOAD_BYTES, Duration::from_secs(120), false)?;
     extract_zip(&bytes, game_dir)?;
 
     let plugins_dir = game_dir.join("BepInEx").join("plugins");
@@ -284,11 +318,17 @@ pub fn install_bepinex(game_dir: &Path) -> Result<(), String> {
     let bepinex_cfg = config_dir.join("BepInEx.cfg");
     if bepinex_cfg.exists() {
         if let Ok(content) = std::fs::read_to_string(&bepinex_cfg) {
-            let updated = content.replace("HideManagerGameObject = false", "HideManagerGameObject = true");
+            let updated = content.replace(
+                "HideManagerGameObject = false",
+                "HideManagerGameObject = true",
+            );
             let _ = std::fs::write(&bepinex_cfg, updated);
         }
     } else {
-        let _ = std::fs::write(&bepinex_cfg, "[Chainloader]\nHideManagerGameObject = true\n");
+        let _ = std::fs::write(
+            &bepinex_cfg,
+            "[Chainloader]\nHideManagerGameObject = true\n",
+        );
     }
 
     let unix_exec = if is_linux_native {
@@ -370,7 +410,11 @@ pub fn import_untracked_plugins(
             continue;
         }
 
-        let Some(fname) = path.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+        let Some(fname) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_string)
+        else {
             continue;
         };
         let stem = path
@@ -381,7 +425,7 @@ pub fn import_untracked_plugins(
 
         // Try matching by filename against catalog entries (handling URL-encoded %20)
         let matched = catalog.mods.iter().find(|m| {
-            let cat_fname = filename_from_url(&m.download_url, &m.id).replace("%20", " ");
+            let cat_fname = filename_from_url(&m.download_url, &m.id);
             !state.installed.contains_key(&m.id) && cat_fname.eq_ignore_ascii_case(&fname)
         });
 
@@ -476,7 +520,7 @@ pub fn find_catalog_match<'a>(
 
     let inst_name_norm = normalize_match_key(&inst.name);
     let matches_entry = |m: &ModEntry| -> bool {
-        let cat_fname = filename_from_url(&m.download_url, &m.id).replace("%20", " ");
+        let cat_fname = filename_from_url(&m.download_url, &m.id);
         if local_files.iter().any(|f| f.eq_ignore_ascii_case(&cat_fname)) {
             return true;
         }
@@ -502,4 +546,144 @@ pub fn find_catalog_match<'a>(
         .iter()
         .find(|m| !m.user_submitted && matches_entry(m))
         .or_else(|| catalog.mods.iter().find(|m| matches_entry(m)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn sha256_verification_works() {
+        let data = b"hello solanin";
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        let expected = hex::encode(hasher.finalize());
+
+        assert!(verify_sha256(data, &expected).is_ok());
+        assert!(verify_sha256(data, &expected.to_uppercase()).is_ok());
+        assert!(verify_sha256(data, "").is_ok());
+        assert!(verify_sha256(data, "deadbeef").is_err());
+    }
+
+    #[test]
+    fn rejects_unsafe_relative_paths() {
+        assert!(is_safe_relative_path(Path::new("plugin.dll")));
+        assert!(is_safe_relative_path(Path::new("sub/plugin.dll")));
+        assert!(!is_safe_relative_path(Path::new("../evil.dll")));
+        assert!(!is_safe_relative_path(Path::new("/etc/passwd")));
+    }
+
+    #[test]
+    fn filename_from_url_decodes_spaces_and_strips_query() {
+        assert_eq!(
+            filename_from_url(
+                "https://example.com/mods/Provinces%20Of%20Conflict.dll?v=1",
+                "poc"
+            ),
+            "Provinces Of Conflict.dll"
+        );
+        assert_eq!(filename_from_url("https://example.com/", "fallback"), "fallback.bin");
+    }
+
+    #[test]
+    fn failed_update_preserves_existing_installed_mod() {
+        let tmp = std::env::temp_dir().join(format!("solanin_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let game_dir = tmp.join("game");
+        let data_dir = tmp.join("data");
+        let src_dir = tmp.join("src");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&src_dir).unwrap();
+
+        let v1_file = src_dir.join("MyMod.dll");
+        std::fs::write(&v1_file, b"v1-binary-data").unwrap();
+        let v2_file = src_dir.join("MyMod_v2.dll");
+        std::fs::write(&v2_file, b"v2-binary-data").unwrap();
+
+        let paths = LauncherPaths {
+            state_file: data_dir.join("state.json"),
+            catalog_cache_file: data_dir.join("catalog_cache.json"),
+            github_cache_file: data_dir.join("github_cache.json"),
+            staging_root: data_dir.join("plugins"),
+            data_dir: data_dir.clone(),
+        };
+        let cfg = LauncherConfig {
+            catalog_url: String::new(),
+            game_dir: Some(game_dir.clone()),
+        };
+
+        let entry_v1 = ModEntry {
+            id: "my-mod".to_string(),
+            name: "My Mod".to_string(),
+            version: "1.0.0".to_string(),
+            author: "Tester".to_string(),
+            summary: String::new(),
+            description: String::new(),
+            instructions: String::new(),
+            download_url: format!("file://{}", v1_file.display()),
+            icon_url: None,
+            previews: Vec::new(),
+            image_url: None,
+            video_url: None,
+            sha256: None,
+            install_target: InstallTarget::BepInExPlugins,
+            tags: Vec::new(),
+            updated_at: String::new(),
+            changelog: Vec::new(),
+            user_submitted: false,
+            virustotal_url: None,
+            github_repo: None,
+            github_asset_filter: None,
+        };
+
+        let installed_v1 = install_mod(&entry_v1, &paths, &cfg, None).unwrap();
+        assert!(installed_v1.enabled);
+        assert_eq!(installed_v1.deployed_files.len(), 1);
+        assert!(installed_v1.deployed_files[0].exists());
+
+        // Attempt an update with a bad SHA-256 checksum; existing v1 must stay intact!
+        let mut entry_v2_bad = entry_v1.clone();
+        entry_v2_bad.version = "2.0.0".to_string();
+        entry_v2_bad.download_url = format!("file://{}", v2_file.display());
+        entry_v2_bad.sha256 = Some("00000000000000000000000000000000".to_string());
+
+        let err = install_mod(&entry_v2_bad, &paths, &cfg, Some(&installed_v1));
+        assert!(err.is_err());
+        assert!(
+            installed_v1.deployed_files[0].exists(),
+            "existing deployed file must NOT be deleted when update fails"
+        );
+        assert_eq!(
+            std::fs::read(&installed_v1.deployed_files[0]).unwrap(),
+            b"v1-binary-data"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_zip_ignores_zip_slip_entries() {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../escaped.dll", opts).unwrap();
+            zw.write_all(b"evil").unwrap();
+            zw.start_file("safe.dll", opts).unwrap();
+            zw.write_all(b"good").unwrap();
+            zw.finish().unwrap();
+        }
+        let tmp = std::env::temp_dir().join(format!("solanin_zip_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dest = tmp.join("extract");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        extract_zip(buf.get_ref(), &dest).unwrap();
+        assert!(dest.join("safe.dll").exists());
+        assert!(!tmp.join("escaped.dll").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

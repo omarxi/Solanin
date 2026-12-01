@@ -2,7 +2,7 @@
   <img src="assets/icon.png" width="96" alt="Solanin Logo" />
 </p>
 
-<h1 align="center">Solanin</h1>
+<h1 align="center">Solanin v2.0.0</h1>
 
 <p align="center">
   A lightweight, cross-platform plugin launcher for <strong>Ages of Conflict: World War Simulator</strong>, built in Rust (Linux AppImage, Windows <code>.exe</code> &amp; macOS <code>.app</code> — Experimental).
@@ -15,18 +15,19 @@
 
 ---
 
-## Preview (v1.0.0)
-> **Note:** This is **v1.0.0** — more mods are going to be added!
+## Preview
 
 ![Browse Plugins](assets/preview-browse.webp)
 
 ![Installed Plugins](assets/preview-installed.webp)
 
 ## Features
-- **Automatic BepInEx 5 Setup**: Checks for `BepInEx` on startup and automatically installs the right build for Windows, Linux, or macOS (`5.4.23.6`) into your Steam game folder.
-- **Steam Auto-Detection**: Reads Steam's `libraryfolders.vdf` and `appmanifest_2186320.acf` to locate *Ages of Conflict World War Simulator* automatically.
-- **Browse & Install Plugins**: Fetches `catalog.json` (with offline caching), previews plugin images and descriptions, and installs `.zip` or `.dll` plugins into `BepInEx/plugins`.
+- **Automatic BepInEx 5 Setup**: Checks for `BepInEx` on startup and automatically installs the right build for Windows, Linux, or macOS (`5.4.23.6`) into your Steam game folder (with Unity 6 `HideManagerGameObject = true` pre-configured).
+- **Steam Auto-Detection & Folder Picker**: Reads Steam's `libraryfolders.vdf` and `appmanifest_2186320.acf` to locate *Ages of Conflict: World War Simulator* automatically, or pick your folder manually in Settings.
+- **Official & Community Catalog**: Fetches `catalog.json` plus VirusTotal-scanned community plugins from Supabase (including GitHub-repo-linked mods that auto-sync `.dll`/`.zip` releases and changelogs with ETag caching), caches the merged catalog for offline use, and verifies SHA-256 checksums before touching installed files.
+- **One-Click Updates & Rollback Safety**: Update individual plugins or click **Update All**; downloads and checksum checks complete before replacing any active files.
 - **Enable / Disable Anytime**: Toggling a plugin off removes its files from `BepInEx/plugins` while keeping them staged locally for instant re-enabling.
+- **Built-in Auto-Updater**: Checks GitHub Releases, verifies `SHA256SUMS.txt` when available, and seamlessly updates and restarts Solanin on Windows and Linux AppImage.
 
 ## Download
 Visit the **[Solanin Website](https://omarxi.github.io/Solanin/)** or grab the latest **`solanin-setup.exe`** / **`solanin-portable.exe`** (Windows), **`solanin-x86_64.AppImage`** (Linux), or **`Solanin-macos.zip`** (macOS, Apple Silicon & Intel — **Experimental**) from [Releases](https://github.com/omarxi/Solanin/releases).
@@ -37,6 +38,12 @@ Visit the **[Solanin Website](https://omarxi.github.io/Solanin/)** or grab the l
 Requires [Rust](https://rustup.rs/):
 ```bash
 cargo run --release
+```
+
+Run tests and linter:
+```bash
+cargo clippy --all-targets -- -D warnings
+cargo test
 ```
 
 ### Linux AppImage

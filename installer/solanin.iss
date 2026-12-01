@@ -1,11 +1,12 @@
 [Setup]
 AppName=Solanin
-AppVersion=1.2.0
+AppVersion=2.0.0
 AppPublisher=omarxi
 AppPublisherURL=https://github.com/omarxi/Solanin
 DefaultDirName={localappdata}\Programs\Solanin
 DefaultGroupName=Solanin
 PrivilegesRequired=lowest
+CloseApplications=yes
 OutputDir=..\target\installer
 OutputBaseFilename=solanin-setup
 SetupIconFile=..\assets\icon.ico
@@ -27,4 +28,10 @@ Name: "{group}\Uninstall Solanin"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Solanin"; Filename: "{app}\solanin.exe"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\solanin.exe"; Description: "Launch Solanin"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\solanin.exe"; Description: "Launch Solanin"; Flags: nowait postinstall; Check: ShouldRelaunch
+
+[Code]
+function ShouldRelaunch: Boolean;
+begin
+  Result := (not WizardSilent) or (ExpandConstant('{param:relaunch|0}') = '1');
+end;
