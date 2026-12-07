@@ -182,6 +182,7 @@ mod tests {
         let cfg = LauncherConfig {
             catalog_url: String::new(),
             game_dir: Some(PathBuf::from("/games/AoC")),
+            ..LauncherConfig::default()
         };
         assert_eq!(
             resolve_target_dir(&InstallTarget::BepInExPlugins, &cfg).unwrap(),
@@ -195,6 +196,7 @@ mod tests {
         let empty_cfg = LauncherConfig {
             catalog_url: String::new(),
             game_dir: None,
+            ..LauncherConfig::default()
         };
         assert!(resolve_target_dir(&InstallTarget::BepInExPlugins, &empty_cfg).is_err());
     }

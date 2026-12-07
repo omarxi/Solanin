@@ -1,12 +1,10 @@
-use crate::app::{BrowseFilter, BrowseView, ModLauncherApp};
+use crate::app::{BrowseFilter, BrowseSort, BrowseView, ModLauncherApp};
 use crate::github::{normalize_github_repo, repo_releases_url, repo_web_url};
 use crate::models::ModEntry;
 use crate::net::open_external_url;
-use crate::ui::{
-    card_frame, primary_button, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_MAIN,
-    BG_PANEL, TEXT_MUTED, TEXT_PRIMARY,
-};
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke};
+use crate::ui::format_count;
+use crate::ui::theme::{badge_label, card_frame, primary_button};
+use eframe::egui::{self, RichText, Rounding, Stroke};
 
 fn requires_install_warning(m: &ModEntry) -> bool {
     m.user_submitted
@@ -45,7 +43,8 @@ fn first_thumb_url(m: &ModEntry) -> Option<&str> {
 }
 
 pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
-    // Show catalog announcement banner when present.
+    let p = app.palette();
+
     if !app.announcement_dismissed {
         if let Some(announcement) = app
             .catalog
@@ -58,14 +57,14 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
             egui::TopBottomPanel::top("announcement_banner")
                 .frame(
                     egui::Frame::none()
-                        .fill(Color32::from_rgb(30, 41, 66))
-                        .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
+                        .fill(p.banner_bg)
+                        .stroke(Stroke::new(p.stroke_width, p.accent_primary))
                         .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Notice:").strong().color(ACCENT_BLUE));
-                        ui.label(RichText::new(&announcement).color(TEXT_PRIMARY));
+                        ui.label(RichText::new("Notice:").strong().color(p.accent_primary));
+                        ui.label(RichText::new(&announcement).color(p.text_primary));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Dismiss").clicked() {
                                 app.announcement_dismissed = true;
@@ -77,11 +76,12 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
     }
 
     let query = app.search_query.trim().to_lowercase();
+    let active_tag = app.selected_tag.clone();
     let total_count = app.catalog.mods.len();
     let official_count = app.catalog.mods.iter().filter(|m| !m.user_submitted).count();
     let community_count = total_count.saturating_sub(official_count);
 
-    let filtered: Vec<ModEntry> = app
+    let mut filtered: Vec<ModEntry> = app
         .catalog
         .mods
         .iter()
@@ -91,6 +91,11 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
             BrowseFilter::Community => m.user_submitted,
         })
         .filter(|m| {
+            if let Some(ref tag) = active_tag {
+                if !m.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
+                    return false;
+                }
+            }
             query.is_empty()
                 || m.name.to_lowercase().contains(&query)
                 || m.summary.to_lowercase().contains(&query)
@@ -100,18 +105,39 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
         .cloned()
         .collect();
 
+    match app.browse_sort {
+        BrowseSort::Featured => {}
+        BrowseSort::RecentlyUpdated => {
+            filtered.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        BrowseSort::MostPopular => {
+            filtered.sort_by(|a, b| {
+                b.downloads
+                    .cmp(&a.downloads)
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
+        }
+        BrowseSort::NameAZ => {
+            filtered.sort_by_key(|a| a.name.to_lowercase());
+        }
+    }
+
     egui::TopBottomPanel::top("browse_controls")
         .frame(
             egui::Frame::none()
-                .fill(BG_MAIN)
+                .fill(p.bg_main)
                 .inner_margin(egui::Margin::symmetric(16.0, 8.0)),
         )
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.search_query)
                         .hint_text("Search plugins...")
-                        .desired_width(200.0),
+                        .desired_width(180.0),
                 );
                 if !app.search_query.is_empty() && ui.small_button("✕").clicked() {
                     app.search_query.clear();
@@ -132,6 +158,46 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     BrowseFilter::Community,
                     format!("Community ({community_count})"),
                 );
+
+                ui.separator();
+                egui::ComboBox::from_id_salt("browse_sort_combo")
+                    .selected_text(format!("Sort: {}", app.browse_sort.label()))
+                    .width(145.0)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut app.browse_sort,
+                            BrowseSort::Featured,
+                            BrowseSort::Featured.label(),
+                        );
+                        ui.selectable_value(
+                            &mut app.browse_sort,
+                            BrowseSort::RecentlyUpdated,
+                            BrowseSort::RecentlyUpdated.label(),
+                        );
+                        ui.selectable_value(
+                            &mut app.browse_sort,
+                            BrowseSort::MostPopular,
+                            BrowseSort::MostPopular.label(),
+                        );
+                        ui.selectable_value(
+                            &mut app.browse_sort,
+                            BrowseSort::NameAZ,
+                            BrowseSort::NameAZ.label(),
+                        );
+                    });
+
+                if let Some(ref tag) = app.selected_tag.clone() {
+                    if ui
+                        .button(
+                            RichText::new(format!("Tag: {tag}  ✕"))
+                                .small()
+                                .color(p.accent_primary),
+                        )
+                        .clicked()
+                    {
+                        app.selected_tag = None;
+                    }
+                }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -158,15 +224,18 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
 }
 
 fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[ModEntry]) {
+    let p = app.palette();
+    let img_round = Rounding::same(6.0);
+
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(BG_MAIN)
+                .fill(p.bg_main)
                 .inner_margin(egui::Margin::symmetric(20.0, 14.0)),
         )
         .show(ctx, |ui| {
             if filtered.is_empty() {
-                ui.label(RichText::new("No plugins found.").color(TEXT_MUTED));
+                ui.label(RichText::new("No plugins found.").color(p.text_muted));
                 return;
             }
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -188,9 +257,9 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                             ui.vertical(|ui| {
                                 ui.set_width(card_w);
                                 ui.set_max_width(card_w);
-                                card_frame(false).show(ui, |ui| {
+                                card_frame(p, false).show(ui, |ui| {
                                     ui.set_width(card_w - 24.0);
-                                    ui.set_min_height(145.0);
+                                    ui.set_min_height(150.0);
 
                                     ui.horizontal(|ui| {
                                         if let Some(ref u) = thumb_url {
@@ -198,7 +267,7 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                                 ui.add(
                                                     egui::Image::new(tex)
                                                         .fit_to_exact_size(egui::vec2(44.0, 44.0))
-                                                        .rounding(Rounding::same(6.0)),
+                                                        .rounding(img_round),
                                                 );
                                             }
                                         }
@@ -208,8 +277,8 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                                 egui::Label::new(
                                                     RichText::new(&m.name)
                                                         .strong()
-                                                        .size(16.0)
-                                                        .color(TEXT_PRIMARY),
+                                                        .size(15.5)
+                                                        .color(p.text_primary),
                                                 )
                                                 .wrap(),
                                             );
@@ -217,29 +286,27 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                             if !m.author.is_empty() {
                                                 meta.push_str(&format!(" · {}", m.author));
                                             }
+                                            if m.downloads > 0 {
+                                                meta.push_str(&format!(
+                                                    " · ↓ {}",
+                                                    format_count(m.downloads)
+                                                ));
+                                            }
                                             ui.horizontal_wrapped(|ui| {
                                                 ui.label(
                                                     RichText::new(meta)
-                                                        .size(12.5)
-                                                        .color(TEXT_MUTED),
+                                                        .size(12.0)
+                                                        .color(p.text_muted),
                                                 );
                                                 if m.user_submitted {
-                                                    ui.label(
-                                                        RichText::new("Community")
-                                                            .size(12.5)
-                                                            .color(ACCENT_AMBER),
-                                                    );
+                                                    badge_label(ui, p, "COMMUNITY", p.accent_amber);
                                                 }
                                                 if m.github_repo
                                                     .as_deref()
                                                     .and_then(normalize_github_repo)
                                                     .is_some()
                                                 {
-                                                    ui.label(
-                                                        RichText::new("GitHub")
-                                                            .size(12.5)
-                                                            .color(ACCENT_BLUE),
-                                                    );
+                                                    badge_label(ui, p, "GITHUB", p.accent_primary);
                                                 }
                                             });
                                         });
@@ -257,7 +324,7 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                             egui::Label::new(
                                                 RichText::new(short_sum)
                                                     .size(13.0)
-                                                    .color(TEXT_MUTED),
+                                                    .color(p.text_muted),
                                             )
                                             .wrap(),
                                         );
@@ -274,7 +341,11 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                                 if ui
                                                     .add_enabled(
                                                         !app.busy,
-                                                        primary_button("Install", ACCENT_BLUE),
+                                                        primary_button(
+                                                            p,
+                                                            "Install",
+                                                            p.accent_primary,
+                                                        ),
                                                     )
                                                     .clicked()
                                                 {
@@ -293,7 +364,11 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                                     && ui
                                                         .add_enabled(
                                                             !app.busy,
-                                                            primary_button("Update", ACCENT_AMBER),
+                                                            primary_button(
+                                                                p,
+                                                                "Update",
+                                                                p.accent_amber,
+                                                            ),
                                                         )
                                                         .clicked()
                                                 {
@@ -307,11 +382,11 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
                                                     }
                                                 }
                                                 let (lbl, col) = if inst.enabled {
-                                                    ("Disable", Color32::from_rgb(55, 62, 78))
+                                                    ("Disable", p.bg_button_hover)
                                                 } else {
-                                                    ("Enable", ACCENT_GREEN)
+                                                    ("Enable", p.accent_green)
                                                 };
-                                                if ui.add(primary_button(lbl, col)).clicked() {
+                                                if ui.add(primary_button(p, lbl, col)).clicked() {
                                                     app.toggle_mod_enabled(&m.id);
                                                 }
                                             }
@@ -330,19 +405,22 @@ fn draw_grid_view(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[Mod
 }
 
 fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[ModEntry]) {
+    let p = app.palette();
+    let img_round = Rounding::same(6.0);
+
     egui::SidePanel::left("browse_list")
         .resizable(false)
-        .exact_width(300.0)
+        .exact_width(310.0)
         .frame(
             egui::Frame::none()
-                .fill(BG_MAIN)
+                .fill(p.bg_main)
                 .inner_margin(egui::Margin::same(12.0)),
         )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if filtered.is_empty() {
                     ui.add_space(16.0);
-                    ui.label(RichText::new("No plugins found.").color(TEXT_MUTED));
+                    ui.label(RichText::new("No plugins found.").color(p.text_muted));
                     return;
                 }
 
@@ -354,7 +432,7 @@ fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[
                     }
                     let installed = app.state.installed.get(&m.id);
 
-                    let resp = card_frame(selected)
+                    let resp = card_frame(p, selected)
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -363,7 +441,7 @@ fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[
                                         ui.add(
                                             egui::Image::new(tex)
                                                 .fit_to_exact_size(egui::vec2(44.0, 44.0))
-                                                .rounding(Rounding::same(6.0)),
+                                                .rounding(img_round),
                                         );
                                     }
                                 }
@@ -374,22 +452,28 @@ fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[
                                             RichText::new(&m.name)
                                                 .strong()
                                                 .size(14.0)
-                                                .color(TEXT_PRIMARY),
+                                                .color(p.text_primary),
                                         )
                                         .wrap(),
                                     );
-                                    ui.horizontal(|ui| {
-                                        let meta = if m.author.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        let mut meta = if m.author.is_empty() {
                                             format!("v{}", m.version)
                                         } else {
-                                            format!("v{}  ·  {}", m.version, m.author)
+                                            format!("v{} · {}", m.version, m.author)
                                         };
-                                        ui.label(RichText::new(meta).small().color(TEXT_MUTED));
+                                        if m.downloads > 0 {
+                                            meta.push_str(&format!(
+                                                " · ↓{}",
+                                                format_count(m.downloads)
+                                            ));
+                                        }
+                                        ui.label(RichText::new(meta).small().color(p.text_muted));
                                         if m.user_submitted {
                                             ui.label(
                                                 RichText::new("Community")
                                                     .small()
-                                                    .color(ACCENT_AMBER),
+                                                    .color(p.accent_amber),
                                             );
                                         }
                                         if m.github_repo
@@ -398,7 +482,9 @@ fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[
                                             .is_some()
                                         {
                                             ui.label(
-                                                RichText::new("GitHub").small().color(ACCENT_BLUE),
+                                                RichText::new("GitHub")
+                                                    .small()
+                                                    .color(p.accent_primary),
                                             );
                                         }
                                         ui.with_layout(
@@ -408,21 +494,22 @@ fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[
                                                     ui.label(
                                                         RichText::new("Update")
                                                             .small()
-                                                            .color(ACCENT_AMBER),
+                                                            .strong()
+                                                            .color(p.accent_amber),
                                                     );
                                                 }
                                                 Some(inst) if inst.enabled => {
                                                     ui.label(
                                                         RichText::new("Enabled")
                                                             .small()
-                                                            .color(ACCENT_GREEN),
+                                                            .color(p.accent_green),
                                                     );
                                                 }
                                                 Some(_) => {
                                                     ui.label(
                                                         RichText::new("Disabled")
                                                             .small()
-                                                            .color(TEXT_MUTED),
+                                                            .color(p.text_muted),
                                                     );
                                                 }
                                                 None => {}
@@ -435,20 +522,31 @@ fn draw_list_sidebar(app: &mut ModLauncherApp, ctx: &egui::Context, filtered: &[
                         .response
                         .interact(egui::Sense::click());
 
+                    if resp.hovered() && !selected {
+                        ui.painter().rect_stroke(
+                            resp.rect,
+                            Rounding::same(p.rounding_card),
+                            Stroke::new(p.stroke_width, p.border_hover),
+                        );
+                    }
+
                     if resp.clicked() {
                         app.selected_catalog_id = Some(m.id.clone());
                     }
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                 }
             });
         });
 }
 
 fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
+    let p = app.palette();
+    let img_round = Rounding::same(8.0);
+
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(BG_MAIN)
+                .fill(p.bg_main)
                 .inner_margin(egui::Margin::symmetric(20.0, 16.0)),
         )
         .show(ctx, |ui| {
@@ -460,12 +558,14 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
 
             let Some(m) = selected_mod else {
                 ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Select a plugin to view details.").color(TEXT_MUTED));
+                    ui.label(
+                        RichText::new("Select a plugin to view details.").color(p.text_muted),
+                    );
                 });
                 return;
             };
 
-            card_frame(false).show(ui, |ui| {
+            card_frame(p, false).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     if let Some(icon_u) = m
@@ -479,15 +579,20 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                         if let Some(tex) = app.current_texture(&icon_u, ctx) {
                             ui.add(
                                 egui::Image::new(tex)
-                                    .fit_to_exact_size(egui::vec2(48.0, 48.0))
-                                    .rounding(Rounding::same(8.0)),
+                                    .fit_to_exact_size(egui::vec2(50.0, 50.0))
+                                    .rounding(img_round),
                             );
                         }
                     }
 
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(&m.name).size(22.0).strong());
-                        let sub = if m.author.is_empty() {
+                        ui.label(
+                            RichText::new(&m.name)
+                                .size(21.0)
+                                .strong()
+                                .color(p.text_primary),
+                        );
+                        let mut sub = if m.author.is_empty() {
                             format!("v{}  ·  {}", m.version, m.install_target.label())
                         } else {
                             format!(
@@ -497,24 +602,20 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                 m.install_target.label()
                             )
                         };
-                        ui.label(RichText::new(sub).color(TEXT_MUTED));
-                        if m.user_submitted {
-                            ui.label(
-                                RichText::new("COMMUNITY UPLOADED")
-                                    .small()
-                                    .strong()
-                                    .color(ACCENT_AMBER),
-                            );
+                        if m.downloads > 0 {
+                            sub.push_str(&format!("  ·  ↓ {} installs", format_count(m.downloads)));
                         }
-                        if let Some(slug) =
-                            m.github_repo.as_deref().and_then(normalize_github_repo)
-                        {
-                            ui.label(
-                                RichText::new(format!("Synced from GitHub · {slug}"))
-                                    .small()
-                                    .color(ACCENT_BLUE),
-                            );
-                        }
+                        ui.label(RichText::new(sub).color(p.text_muted));
+                        ui.horizontal_wrapped(|ui| {
+                            if m.user_submitted {
+                                badge_label(ui, p, "COMMUNITY UPLOADED", p.accent_amber);
+                            }
+                            if let Some(slug) =
+                                m.github_repo.as_deref().and_then(normalize_github_repo)
+                            {
+                                badge_label(ui, p, &format!("GITHUB · {slug}"), p.accent_primary);
+                            }
+                        });
                     });
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -522,7 +623,10 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                         match installed {
                             None => {
                                 if ui
-                                    .add_enabled(!app.busy, primary_button("Install", ACCENT_BLUE))
+                                    .add_enabled(
+                                        !app.busy,
+                                        primary_button(p, "Install", p.accent_primary),
+                                    )
                                     .clicked()
                                 {
                                     if requires_install_warning(&m) {
@@ -533,16 +637,19 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                 }
                             }
                             Some(inst) => {
-                                if ui.add(primary_button("Uninstall", ACCENT_RED)).clicked() {
+                                if ui
+                                    .add(primary_button(p, "Uninstall", p.accent_red))
+                                    .clicked()
+                                {
                                     app.confirm_uninstall = Some((m.id.clone(), m.name.clone()));
                                 }
 
                                 let (toggle_lbl, toggle_col) = if inst.enabled {
-                                    ("Disable", Color32::from_rgb(55, 62, 78))
+                                    ("Disable", p.bg_button_hover)
                                 } else {
-                                    ("Enable", ACCENT_GREEN)
+                                    ("Enable", p.accent_green)
                                 };
-                                if ui.add(primary_button(toggle_lbl, toggle_col)).clicked() {
+                                if ui.add(primary_button(p, toggle_lbl, toggle_col)).clicked() {
                                     app.toggle_mod_enabled(&m.id);
                                 }
 
@@ -550,7 +657,7 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                     && ui
                                         .add_enabled(
                                             !app.busy,
-                                            primary_button("Update", ACCENT_AMBER),
+                                            primary_button(p, "Update", p.accent_amber),
                                         )
                                         .clicked()
                                 {
@@ -579,17 +686,97 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     });
                 });
 
+                if m.available_releases.len() > 1 {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Version:").small().color(p.text_muted));
+                        let current_sel = app
+                            .selected_release_version
+                            .get(&m.id)
+                            .cloned()
+                            .unwrap_or_else(|| m.available_releases[0].version.clone());
+
+                        egui::ComboBox::from_id_salt(format!("ver_picker_{}", m.id))
+                            .selected_text(format!("v{current_sel}"))
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for (ri, rel) in m.available_releases.iter().enumerate() {
+                                    let lbl = if ri == 0 {
+                                        format!("v{} (Latest)", rel.version)
+                                    } else if rel.prerelease {
+                                        format!("v{} (Pre-release)", rel.version)
+                                    } else if !rel.date.is_empty() {
+                                        format!("v{} ({})", rel.version, rel.date)
+                                    } else {
+                                        format!("v{}", rel.version)
+                                    };
+                                    if ui
+                                        .selectable_label(current_sel == rel.version, lbl)
+                                        .clicked()
+                                    {
+                                        app.selected_release_version
+                                            .insert(m.id.clone(), rel.version.clone());
+                                    }
+                                }
+                            });
+
+                        if let Some(chosen_rel) =
+                            m.available_releases.iter().find(|r| r.version == current_sel)
+                        {
+                            let inst_ver = app.state.installed.get(&m.id).map(|i| i.version.as_str());
+                            let btn_txt = if inst_ver == Some(chosen_rel.version.as_str()) {
+                                format!("Reinstall v{}", chosen_rel.version)
+                            } else {
+                                format!("Install v{}", chosen_rel.version)
+                            };
+                            if ui
+                                .add_enabled(!app.busy, egui::Button::new(btn_txt))
+                                .clicked()
+                            {
+                                let mut target_entry = m.clone();
+                                target_entry.version = chosen_rel.version.clone();
+                                target_entry.download_url = chosen_rel.download_url.clone();
+                                target_entry.sha256 = chosen_rel.sha256.clone();
+                                if requires_install_warning(&target_entry) {
+                                    app.warning_mod = Some(target_entry);
+                                } else {
+                                    app.trigger_install_mod(target_entry, ctx.clone());
+                                }
+                            }
+                        }
+                    });
+                }
+
                 if !m.tags.is_empty() {
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         for tag in &m.tags {
-                            egui::Frame::none()
-                                .fill(Color32::from_rgb(38, 43, 56))
-                                .rounding(Rounding::same(4.0))
-                                .inner_margin(egui::Margin::symmetric(8.0, 3.0))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new(tag).small().color(TEXT_MUTED));
-                                });
+                            let is_active = app
+                                .selected_tag
+                                .as_deref()
+                                .map(|t| t.eq_ignore_ascii_case(tag))
+                                .unwrap_or(false);
+                            let btn = egui::Button::new(RichText::new(tag).small().color(
+                                if is_active {
+                                    p.accent_primary_text
+                                } else {
+                                    p.text_muted
+                                },
+                            ))
+                            .fill(if is_active {
+                                p.accent_primary
+                            } else {
+                                p.badge_bg
+                            })
+                            .rounding(Rounding::same(4.0))
+                            .stroke(Stroke::NONE);
+                            if ui.add(btn).on_hover_text("Filter by tag").clicked() {
+                                if is_active {
+                                    app.selected_tag = None;
+                                } else {
+                                    app.selected_tag = Some(tag.clone());
+                                }
+                            }
                         }
                     });
                 }
@@ -600,16 +787,18 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 if !m.instructions.trim().is_empty() {
                     egui::Frame::none()
-                        .fill(BG_PANEL)
-                        .stroke(Stroke::new(1.0_f32, ACCENT_BLUE))
-                        .rounding(Rounding::same(6.0))
+                        .fill(p.bg_panel)
+                        .stroke(Stroke::new(p.stroke_width, p.accent_primary))
+                        .rounding(Rounding::same(p.rounding_btn))
                         .inner_margin(egui::Margin::symmetric(12.0, 8.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new("How to use:").strong().color(ACCENT_BLUE));
                                 ui.label(
-                                    RichText::new(m.instructions.trim()).color(TEXT_PRIMARY),
+                                    RichText::new("How to use:").strong().color(p.accent_primary),
+                                );
+                                ui.label(
+                                    RichText::new(m.instructions.trim()).color(p.text_primary),
                                 );
                             });
                         });
@@ -652,11 +841,15 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                             egui::Image::new(tex)
                                 .max_width(ui.available_width().min(520.0))
                                 .max_height(260.0)
-                                .rounding(Rounding::same(8.0)),
+                                .rounding(img_round),
                         );
                         ui.add_space(10.0);
                     } else if app.loading_images.contains(trimmed) {
-                        ui.label(RichText::new("Loading preview...").small().color(TEXT_MUTED));
+                        ui.label(
+                            RichText::new("Loading preview...")
+                                .small()
+                                .color(p.text_muted),
+                        );
                         ui.add_space(8.0);
                     } else if !app.preview_textures.contains_key(trimmed) {
                         app.trigger_fetch_image(trimmed.to_string());
@@ -672,13 +865,14 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                 } else {
                     &m.description
                 };
-                ui.label(RichText::new(desc).size(14.0).color(TEXT_PRIMARY));
+                ui.label(RichText::new(desc).size(14.0).color(p.text_primary));
 
                 if !m.changelog.is_empty() {
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("What's New").size(16.0).strong());
-                        if let Some(rel_url) = m.github_repo.as_deref().and_then(repo_releases_url) {
+                        if let Some(rel_url) = m.github_repo.as_deref().and_then(repo_releases_url)
+                        {
                             if ui.small_button("View on GitHub Releases").clicked() {
                                 if let Err(e) = open_external_url(&rel_url) {
                                     app.status_message = e;
@@ -688,19 +882,19 @@ fn draw_detail_panel(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     });
                     ui.add_space(6.0);
                     for note in &m.changelog {
-                        card_frame(false).show(ui, |ui| {
+                        card_frame(p, false).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let header = if note.date.is_empty() {
                                 format!("v{}", note.version)
                             } else {
                                 format!("v{}  ·  {}", note.version, note.date)
                             };
-                            ui.label(RichText::new(header).strong().color(ACCENT_BLUE));
+                            ui.label(RichText::new(header).strong().color(p.accent_primary));
                             if !note.notes.is_empty() {
-                                ui.label(RichText::new(&note.notes).color(TEXT_PRIMARY));
+                                ui.label(RichText::new(&note.notes).color(p.text_primary));
                             }
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(5.0);
                     }
                 }
             });

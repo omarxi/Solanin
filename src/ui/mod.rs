@@ -1,102 +1,80 @@
 pub mod browse;
+pub mod configs;
 pub mod installed;
+pub mod logs;
 pub mod modals;
 pub mod settings;
+pub mod theme;
 
-use crate::app::{ModLauncherApp, Tab};
+use crate::app::{DownloadProgress, ModLauncherApp, Tab};
+use crate::mod_manager::set_doorstop_enabled;
 use crate::models::STEAM_APP_ID;
-use eframe::egui::{self, Color32, RichText, Rounding, Stroke};
+use eframe::egui::{self, RichText, Rounding, Stroke};
+use theme::{contrast_text, primary_button};
 
-pub const BG_MAIN: Color32 = Color32::from_rgb(17, 19, 24);
-pub const BG_PANEL: Color32 = Color32::from_rgb(23, 26, 33);
-pub const BG_CARD: Color32 = Color32::from_rgb(30, 34, 43);
-pub const BG_CARD_SELECTED: Color32 = Color32::from_rgb(36, 44, 61);
-pub const BORDER_SUBTLE: Color32 = Color32::from_rgb(45, 50, 62);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(234, 237, 243);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(142, 150, 168);
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(59, 130, 246);
-pub const ACCENT_GREEN: Color32 = Color32::from_rgb(34, 197, 94);
-pub const ACCENT_AMBER: Color32 = Color32::from_rgb(245, 158, 11);
-pub const ACCENT_RED: Color32 = Color32::from_rgb(220, 38, 38);
-
-pub fn apply_theme(ctx: &egui::Context) {
-    let mut visuals = egui::Visuals::dark();
-    visuals.dark_mode = true;
-    visuals.window_fill = BG_MAIN;
-    visuals.panel_fill = BG_PANEL;
-    visuals.extreme_bg_color = Color32::from_rgb(13, 15, 19);
-    visuals.faint_bg_color = BG_CARD;
-    visuals.override_text_color = Some(TEXT_PRIMARY);
-    visuals.selection.bg_fill = Color32::from_rgb(37, 99, 235);
-    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
-
-    visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.noninteractive.rounding = Rounding::same(6.0);
-
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(38, 43, 54);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.rounding = Rounding::same(6.0);
-
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(49, 55, 70);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(72, 80, 99));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.rounding = Rounding::same(6.0);
-
-    visuals.widgets.active.bg_fill = ACCENT_BLUE;
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.rounding = Rounding::same(6.0);
-
-    ctx.set_visuals(visuals);
-
-    ctx.style_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(14.0, 7.0);
-        style.spacing.window_margin = egui::Margin::same(14.0);
-    });
+pub fn format_count(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}k", n as f64 / 1_000.0)
+    } else {
+        n.to_string()
+    }
 }
 
-pub fn card_frame(selected: bool) -> egui::Frame {
-    egui::Frame::none()
-        .fill(if selected { BG_CARD_SELECTED } else { BG_CARD })
-        .stroke(Stroke::new(
-            1.0_f32,
-            if selected { ACCENT_BLUE } else { BORDER_SUBTLE },
-        ))
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::symmetric(12.0, 10.0))
-}
-
-pub fn primary_button(label: &str, fill: Color32) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(label).color(Color32::WHITE).strong()).fill(fill)
-}
-
-pub fn modal_frame(ctx: &egui::Context, border: Color32) -> egui::Frame {
-    egui::Frame::window(&ctx.style())
-        .fill(BG_PANEL)
-        .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(10.0))
-        .inner_margin(egui::Margin::same(16.0))
+pub fn format_download_progress(p: &DownloadProgress) -> (f32, String) {
+    let mb_done = p.downloaded as f64 / (1024.0 * 1024.0);
+    let mb_s = p.bytes_per_sec / (1024.0 * 1024.0);
+    let speed_str = if mb_s >= 0.05 {
+        format!(" · {mb_s:.1} MB/s")
+    } else {
+        String::new()
+    };
+    if let Some(total) = p.total.filter(|t| *t > 0) {
+        let frac = (p.downloaded as f32 / total as f32).clamp(0.0, 1.0);
+        let pct = (frac * 100.0).round() as u32;
+        let mb_total = total as f64 / (1024.0 * 1024.0);
+        (
+            frac,
+            format!(
+                "{} — {mb_done:.1} / {mb_total:.1} MB ({pct}%{speed_str})",
+                p.label
+            ),
+        )
+    } else {
+        (0.0, format!("{} — {mb_done:.1} MB{speed_str}", p.label))
+    }
 }
 
 fn nav_tab(app: &mut ModLauncherApp, ui: &mut egui::Ui, tab: Tab, label: &str) {
+    let p = app.palette();
     let active = app.active_tab == tab;
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .color(if active { Color32::WHITE } else { TEXT_MUTED })
-            .strong(),
-    )
-    .fill(if active { ACCENT_BLUE } else { BG_PANEL })
-    .stroke(Stroke::NONE);
+    let text_col = if active {
+        p.accent_primary_text
+    } else {
+        p.text_muted
+    };
+    let btn = egui::Button::new(RichText::new(label).color(text_col).strong())
+        .fill(if active {
+            p.accent_primary
+        } else {
+            p.bg_panel
+        })
+        .rounding(Rounding::same(p.rounding_btn))
+        .stroke(Stroke::NONE);
 
     if ui.add(btn).clicked() {
         app.active_tab = tab;
+        if tab == Tab::Configs {
+            app.refresh_config_list();
+        } else if tab == Tab::Logs {
+            app.refresh_logs();
+        }
     }
 }
 
 pub fn draw_top_bar(app: &mut ModLauncherApp, ctx: &egui::Context) {
+    let p = app.palette();
     let update_count = app
         .state
         .installed
@@ -112,8 +90,9 @@ pub fn draw_top_bar(app: &mut ModLauncherApp, ctx: &egui::Context) {
     egui::TopBottomPanel::top("top_bar")
         .frame(
             egui::Frame::none()
-                .fill(BG_PANEL)
-                .inner_margin(egui::Margin::symmetric(16.0, 10.0)),
+                .fill(p.bg_panel)
+                .stroke(Stroke::new(p.stroke_width, p.border_subtle))
+                .inner_margin(egui::Margin::symmetric(14.0, 9.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -124,23 +103,39 @@ pub fn draw_top_bar(app: &mut ModLauncherApp, ctx: &egui::Context) {
                             .rounding(Rounding::same(5.0)),
                     );
                 }
-                ui.label(RichText::new("Solanin").size(18.0).strong());
-                ui.label(RichText::new("Ages of Conflict").size(13.0).color(TEXT_MUTED));
-                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("Solanin")
+                        .size(18.0)
+                        .strong()
+                        .color(p.text_primary),
+                );
+                if ui.available_width() > 760.0 {
+                    ui.label(
+                        RichText::new("Ages of Conflict")
+                            .size(12.5)
+                            .color(p.text_muted),
+                    );
+                }
+                ui.add_space(6.0);
 
                 nav_tab(app, ui, Tab::Browse, "Browse");
                 let installed_label = if update_count > 0 {
-                    format!("Installed ({} · {}↑)", app.state.installed.len(), update_count)
+                    format!(
+                        "Installed ({} · {}↑)",
+                        app.state.installed.len(),
+                        update_count
+                    )
                 } else {
                     format!("Installed ({})", app.state.installed.len())
                 };
                 nav_tab(app, ui, Tab::Installed, &installed_label);
+                nav_tab(app, ui, Tab::Configs, "Configs");
+                nav_tab(app, ui, Tab::Logs, "Logs");
                 nav_tab(app, ui, Tab::Settings, "Settings");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(primary_button("▶  Play", ACCENT_GREEN)).clicked() {
-                        launch_game(app);
-                    }
+                    draw_split_play_button(app, ui);
+
                     if ui
                         .add_enabled(!app.busy, egui::Button::new("Refresh"))
                         .clicked()
@@ -150,7 +145,10 @@ pub fn draw_top_bar(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     if let Some(info) = app.available_update.clone() {
                         let label = format!("Update {}", info.version);
                         if ui
-                            .add_enabled(!app.updating_app, primary_button(&label, ACCENT_AMBER))
+                            .add_enabled(
+                                !app.updating_app,
+                                primary_button(p, &label, p.accent_amber),
+                            )
                             .clicked()
                         {
                             app.update_confirm_open = true;
@@ -161,7 +159,177 @@ pub fn draw_top_bar(app: &mut ModLauncherApp, ctx: &egui::Context) {
         });
 }
 
-fn launch_game(app: &mut ModLauncherApp) {
+fn draw_split_play_button(app: &mut ModLauncherApp, ui: &mut egui::Ui) {
+    let p = app.palette();
+    let popup_id = ui.make_persistent_id("play_mode_dropdown");
+    let is_open = ui.memory(|m| m.is_popup_open(popup_id));
+    let prev_spacing = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 1.0;
+
+    let r = p.rounding_btn;
+    let btn_h = 28.0_f32;
+
+    // Right half: dropdown arrow button with crisp painted vector triangle (▼ / ▲)
+    let (arrow_rect, arrow_resp) =
+        ui.allocate_exact_size(egui::vec2(28.0, btn_h), egui::Sense::click());
+    let arrow_fill = if arrow_resp.hovered() || is_open {
+        p.accent_green
+    } else {
+        p.accent_green_dark
+    };
+    ui.painter().rect_filled(
+        arrow_rect,
+        Rounding {
+            nw: 0.0,
+            sw: 0.0,
+            ne: r,
+            se: r,
+        },
+        arrow_fill,
+    );
+    let c = arrow_rect.center();
+    let hw = 4.6_f32;
+    let hh = 2.8_f32;
+    let tri = if is_open {
+        vec![
+            egui::pos2(c.x, c.y - hh),
+            egui::pos2(c.x - hw, c.y + hh),
+            egui::pos2(c.x + hw, c.y + hh),
+        ]
+    } else {
+        vec![
+            egui::pos2(c.x - hw, c.y - hh),
+            egui::pos2(c.x + hw, c.y - hh),
+            egui::pos2(c.x, c.y + hh),
+        ]
+    };
+    ui.painter().add(egui::Shape::convex_polygon(
+        tri,
+        contrast_text(arrow_fill),
+        Stroke::NONE,
+    ));
+    let arrow_resp = arrow_resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Launch options (Modded / Vanilla)");
+    if arrow_resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+
+    // Left half: primary Play button
+    let play_btn = egui::Button::new(
+        RichText::new("▶  Play")
+            .color(contrast_text(p.accent_green))
+            .strong(),
+    )
+    .fill(p.accent_green)
+    .min_size(egui::vec2(78.0, btn_h))
+    .rounding(Rounding {
+        nw: r,
+        sw: r,
+        ne: 0.0,
+        se: 0.0,
+    })
+    .stroke(Stroke::NONE);
+    if ui
+        .add(play_btn)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
+    {
+        launch_game(app, false);
+    }
+
+    ui.spacing_mut().item_spacing.x = prev_spacing;
+
+    egui::popup_below_widget(
+        ui,
+        popup_id,
+        &arrow_resp,
+        egui::PopupCloseBehavior::CloseOnClick,
+        |ui| {
+            ui.set_min_width(185.0);
+            if ui
+                .button(RichText::new("▶  Play Modded").strong().color(p.accent_green))
+                .clicked()
+            {
+                launch_game(app, false);
+            }
+            if ui
+                .button(RichText::new("▶  Play Vanilla (No Mods)").color(p.text_primary))
+                .on_hover_text("Launch Ages of Conflict temporarily without BepInEx / plugins")
+                .clicked()
+            {
+                launch_game(app, true);
+            }
+        },
+    );
+}
+
+fn launch_game(app: &mut ModLauncherApp, vanilla: bool) {
+    if vanilla {
+        if let Some(ref game_dir) = app.state.config.game_dir {
+            let linux_bin = game_dir.join("Ages of Conflict.x86_64");
+            if linux_bin.exists() {
+                let appid_file = game_dir.join("steam_appid.txt");
+                if !appid_file.exists() {
+                    let _ = std::fs::write(&appid_file, format!("{STEAM_APP_ID}\n"));
+                }
+                match std::process::Command::new(&linux_bin)
+                    .current_dir(game_dir)
+                    .env("SteamAppId", STEAM_APP_ID)
+                    .env("SteamGameId", STEAM_APP_ID)
+                    .spawn()
+                {
+                    Ok(_) => {
+                        app.status_message = "Launched Ages of Conflict (Vanilla)".to_string();
+                        return;
+                    }
+                    Err(e) => {
+                        app.status_message = format!("Could not launch vanilla binary: {e}");
+                        return;
+                    }
+                }
+            }
+
+            #[cfg(target_os = "macos")]
+            if let Ok(entries) = std::fs::read_dir(game_dir) {
+                if let Some(app_bundle) = entries
+                    .flatten()
+                    .map(|e| e.path())
+                    .find(|p| p.is_dir() && p.extension().and_then(|s| s.to_str()) == Some("app"))
+                {
+                    if let Err(e) = open::that(&app_bundle) {
+                        app.status_message = format!("Could not launch vanilla app: {e}");
+                    } else {
+                        app.status_message = "Launched Ages of Conflict (Vanilla)".to_string();
+                    }
+                    return;
+                }
+            }
+
+            if let Err(e) = set_doorstop_enabled(game_dir, false) {
+                app.status_message = e;
+                return;
+            }
+        }
+
+        let uri = format!("steam://rungameid/{STEAM_APP_ID}");
+        match open::that(&uri) {
+            Ok(()) => {
+                app.status_message =
+                    "Launching Vanilla via Steam (BepInEx paused until you click Play Modded)"
+                        .to_string();
+            }
+            Err(e) => {
+                app.status_message = format!("Could not launch Steam: {e}");
+            }
+        }
+        return;
+    }
+
+    if let Some(ref game_dir) = app.state.config.game_dir {
+        let _ = set_doorstop_enabled(game_dir, true);
+    }
+
     let launched_via_sh = app
         .state
         .config
@@ -184,32 +352,56 @@ fn launch_game(app: &mut ModLauncherApp) {
         })
         .is_some();
 
-    if !launched_via_sh {
+    if launched_via_sh {
+        app.status_message = "Launched Ages of Conflict (Modded)".to_string();
+    } else {
         let uri = format!("steam://rungameid/{STEAM_APP_ID}");
         if let Err(e) = open::that(&uri) {
             app.status_message = format!("Could not launch Steam: {e}");
+        } else {
+            app.status_message = "Launching Ages of Conflict (Modded)...".to_string();
         }
     }
 }
 
-pub fn draw_status_bar(app: &ModLauncherApp, ctx: &egui::Context) {
+pub fn draw_status_bar(app: &mut ModLauncherApp, ctx: &egui::Context) {
+    let p = app.palette();
+
     egui::TopBottomPanel::bottom("status_bar")
         .frame(
             egui::Frame::none()
-                .fill(BG_PANEL)
+                .fill(p.bg_panel)
+                .stroke(Stroke::new(p.stroke_width, p.border_subtle))
                 .inner_margin(egui::Margin::symmetric(16.0, 6.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                if app.busy || app.bepinex_installing || app.checking_update || app.updating_app {
-                    ui.spinner();
+                if let Some(ref prog) = app.download_progress {
+                    let (frac, text) = format_download_progress(prog);
+                    if prog.total.is_some() {
+                        ui.add(
+                            egui::ProgressBar::new(frac)
+                                .desired_width(180.0)
+                                .desired_height(14.0)
+                                .fill(p.accent_primary)
+                                .rounding(Rounding::same(p.rounding_btn)),
+                        );
+                    } else {
+                        ui.spinner();
+                    }
+                    ui.label(RichText::new(text).small().color(p.text_primary));
+                } else {
+                    if app.busy || app.bepinex_installing || app.checking_update || app.updating_app
+                    {
+                        ui.spinner();
+                    }
+                    ui.label(RichText::new(&app.status_message).small().color(p.text_muted));
                 }
-                ui.label(RichText::new(&app.status_message).small().color(TEXT_MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .small()
-                            .color(TEXT_MUTED),
+                            .color(p.text_muted),
                     );
                 });
             });

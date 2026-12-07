@@ -80,6 +80,17 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
   <string>11.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>com.solanin.launcher.protocol</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>solanin</string>
+      </array>
+    </dict>
+  </array>
 </dict>
 </plist>
 EOF

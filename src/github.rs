@@ -1,4 +1,4 @@
-use crate::models::{ModEntry, ReleaseNote};
+use crate::models::{ModEntry, ModReleaseOption, ReleaseNote};
 use crate::net::shared_client;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -204,6 +204,32 @@ pub fn apply_releases_to_mod(m: &mut ModEntry, releases: &[GhRelease]) {
             // Avoid failing integrity checks with a stale hash from an older catalog version.
             m.sha256 = None;
         }
+    }
+
+    // Populate selectable historical releases (newest first) for version rollback.
+    let mut available_releases: Vec<ModReleaseOption> = Vec::new();
+    for rel in published.iter().take(12) {
+        let ver = clean_version_tag(&rel.tag_name);
+        if ver.is_empty() || available_releases.iter().any(|r| r.version == ver) {
+            continue;
+        }
+        if let Some(asset) = select_release_asset(&rel.assets, m.github_asset_filter.as_deref()) {
+            available_releases.push(ModReleaseOption {
+                version: ver,
+                date: rel
+                    .published_at
+                    .as_deref()
+                    .and_then(|s| s.get(..10))
+                    .unwrap_or("")
+                    .to_string(),
+                download_url: asset.browser_download_url.clone(),
+                sha256: extract_sha256_digest(asset.digest.as_deref()),
+                prerelease: rel.prerelease,
+            });
+        }
+    }
+    if !available_releases.is_empty() {
+        m.available_releases = available_releases;
     }
 
     let mut merged: Vec<ReleaseNote> = Vec::new();
@@ -440,6 +466,8 @@ mod tests {
             virustotal_url: None,
             github_repo: Some("author/test-mod".to_string()),
             github_asset_filter: None,
+            downloads: 0,
+            available_releases: Vec::new(),
         };
 
         let digest_hex = "a".repeat(64);

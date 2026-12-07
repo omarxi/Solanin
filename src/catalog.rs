@@ -20,6 +20,13 @@ struct OfficialModOverride {
 }
 
 #[derive(Deserialize)]
+struct ModStatRow {
+    mod_id: String,
+    #[serde(default)]
+    downloads: u64,
+}
+
+#[derive(Deserialize)]
 struct CommunityModRow {
     id: String,
     name: String,
@@ -82,6 +89,7 @@ pub fn load_state(paths: &LauncherPaths) -> AppState {
     if state.config.game_dir.is_none() {
         state.config.game_dir = detect_game_dir();
     }
+    state.ensure_profiles_initialized();
 
     state
 }
@@ -221,7 +229,29 @@ pub fn fetch_catalog(url: &str, paths: &LauncherPaths) -> Result<ModCatalog, Str
                                     virustotal_url: r.virustotal_url,
                                     github_repo: r.github_repo,
                                     github_asset_filter: r.github_asset_filter,
+                                    downloads: 0,
+                                    available_releases: Vec::new(),
                                 });
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Fetch optional anonymous download counts (gracefully ignored if table isn't created yet).
+            let stats_endpoint = format!("{sb_url}/rest/v1/mod_stats?select=mod_id,downloads");
+            if let Ok(stats_resp) = client
+                .get(&stats_endpoint)
+                .timeout(Duration::from_secs(6))
+                .header("apikey", sb_key)
+                .header("Authorization", format!("Bearer {sb_key}"))
+                .send()
+            {
+                if stats_resp.status().is_success() {
+                    if let Ok(rows) = stats_resp.json::<Vec<ModStatRow>>() {
+                        for row in rows {
+                            if let Some(m) = catalog.mods.iter_mut().find(|m| m.id == row.mod_id) {
+                                m.downloads = row.downloads;
                             }
                         }
                     }
@@ -230,7 +260,7 @@ pub fn fetch_catalog(url: &str, paths: &LauncherPaths) -> Result<ModCatalog, Str
         }
     }
 
-    // Sync official mods linked to a GitHub repository with their latest GitHub Releases.
+    // Sync mods linked to a GitHub repository with their latest GitHub Releases.
     sync_github_mods(&mut catalog.mods, &paths.github_cache_file);
 
     // Cache the fully merged catalog locally for offline use (including community mods, overrides & GitHub releases).
@@ -239,4 +269,30 @@ pub fn fetch_catalog(url: &str, paths: &LauncherPaths) -> Result<ModCatalog, Str
     }
 
     Ok(catalog)
+}
+
+/// Best-effort anonymous install counter increment via Supabase RPC `increment_mod_download`.
+pub fn report_mod_download(catalog: &ModCatalog, mod_id: &str) {
+    if mod_id.starts_with("local-") || mod_id.trim().is_empty() {
+        return;
+    }
+    let (Some(sb_url), Some(sb_key)) = (&catalog.supabase_url, &catalog.supabase_anon_key) else {
+        return;
+    };
+    let sb_url = sb_url.trim().trim_end_matches('/').to_string();
+    let sb_key = sb_key.trim().to_string();
+    if sb_url.is_empty() || sb_key.is_empty() {
+        return;
+    }
+    let id = mod_id.to_string();
+    std::thread::spawn(move || {
+        let endpoint = format!("{sb_url}/rest/v1/rpc/increment_mod_download");
+        let _ = shared_client()
+            .post(&endpoint)
+            .timeout(Duration::from_secs(6))
+            .header("apikey", &sb_key)
+            .header("Authorization", format!("Bearer {sb_key}"))
+            .json(&serde_json::json!({ "p_mod_id": id }))
+            .send();
+    });
 }

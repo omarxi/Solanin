@@ -1,5 +1,5 @@
 use crate::models::{AppState, InstallTarget, InstalledMod, LauncherConfig, ModCatalog, ModEntry};
-use crate::net::download_bytes_limited;
+use crate::net::download_bytes_with_progress;
 use crate::paths::{resolve_target_dir, LauncherPaths};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -108,21 +108,36 @@ fn filename_from_url(url: &str, fallback_id: &str) -> String {
     safe.unwrap_or_else(|| format!("{fallback_id}.bin"))
 }
 
+#[allow(dead_code)]
 pub fn install_mod(
     entry: &ModEntry,
     paths: &LauncherPaths,
     config: &LauncherConfig,
     existing: Option<&InstalledMod>,
 ) -> Result<InstalledMod, String> {
+    install_mod_with_progress(entry, paths, config, existing, |_, _, _| {})
+}
+
+pub fn install_mod_with_progress<F>(
+    entry: &ModEntry,
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    existing: Option<&InstalledMod>,
+    on_progress: F,
+) -> Result<InstalledMod, String>
+where
+    F: FnMut(u64, Option<u64>, f64),
+{
     // Fail fast if the game folder is not configured before downloading anything.
     let _target_dir = resolve_target_dir(&entry.install_target, config)?;
 
     // 1. Download & verify integrity BEFORE touching any currently installed files.
-    let bytes = download_bytes_limited(
+    let bytes = download_bytes_with_progress(
         &entry.download_url,
         MAX_MOD_DOWNLOAD_BYTES,
         Duration::from_secs(120),
         true,
+        on_progress,
     )?;
     if let Some(ref sha) = entry.sha256 {
         verify_sha256(&bytes, sha)?;
@@ -275,7 +290,15 @@ pub fn is_bepinex_installed(game_dir: &Path) -> bool {
         .exists()
 }
 
+#[allow(dead_code)]
 pub fn install_bepinex(game_dir: &Path) -> Result<(), String> {
+    install_bepinex_with_progress(game_dir, |_, _, _| {})
+}
+
+pub fn install_bepinex_with_progress<F>(game_dir: &Path, on_progress: F) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>, f64),
+{
     if !game_dir.exists() {
         return Err(format!(
             "Game folder does not exist: {}",
@@ -304,7 +327,13 @@ pub fn install_bepinex(game_dir: &Path) -> Result<(), String> {
         BEPINEX_WIN_URL
     };
 
-    let bytes = download_bytes_limited(url, MAX_BEPINEX_DOWNLOAD_BYTES, Duration::from_secs(120), false)?;
+    let bytes = download_bytes_with_progress(
+        url,
+        MAX_BEPINEX_DOWNLOAD_BYTES,
+        Duration::from_secs(120),
+        false,
+        on_progress,
+    )?;
     extract_zip(&bytes, game_dir)?;
 
     let plugins_dir = game_dir.join("BepInEx").join("plugins");
@@ -359,6 +388,70 @@ pub fn install_bepinex(game_dir: &Path) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Toggles `enabled = true/false` in `doorstop_config.ini` (used by Windows/Proton Vanilla launch).
+pub fn set_doorstop_enabled(game_dir: &Path, enabled: bool) -> Result<(), String> {
+    let cfg_path = game_dir.join("doorstop_config.ini");
+    if !cfg_path.exists() {
+        return Ok(());
+    }
+    let content = std::fs::read_to_string(&cfg_path)
+        .map_err(|e| format!("Failed to read doorstop_config.ini: {e}"))?;
+    let target_val = if enabled { "true" } else { "false" };
+    let mut updated_lines = Vec::new();
+    let mut replaced = false;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if !replaced && trimmed.to_ascii_lowercase().starts_with("enabled") && trimmed.contains('=')
+        {
+            updated_lines.push(format!("enabled = {target_val}"));
+            replaced = true;
+        } else {
+            updated_lines.push(line.to_string());
+        }
+    }
+    if replaced {
+        let mut out = updated_lines.join("\n");
+        out.push('\n');
+        std::fs::write(&cfg_path, out)
+            .map_err(|e| format!("Failed to update doorstop_config.ini: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Switches the active profile and enables/disables installed mods to match that profile.
+pub fn apply_profile(state: &mut AppState, profile_name: &str) -> Result<String, String> {
+    state.ensure_profiles_initialized();
+    let target_enabled: HashSet<String> = state
+        .profiles
+        .iter()
+        .find(|p| p.name == profile_name)
+        .ok_or_else(|| format!("Profile '{profile_name}' not found"))?
+        .enabled_ids
+        .iter()
+        .cloned()
+        .collect();
+
+    let cfg = state.config.clone();
+    let mut enabled_cnt = 0usize;
+    let mut disabled_cnt = 0usize;
+
+    for (id, inst) in state.installed.iter_mut() {
+        let should_enable = target_enabled.contains(id);
+        if should_enable && !inst.enabled {
+            enable_mod(inst, &cfg)?;
+            enabled_cnt += 1;
+        } else if !should_enable && inst.enabled {
+            disable_mod(inst)?;
+            disabled_cnt += 1;
+        }
+    }
+
+    state.active_profile = profile_name.to_string();
+    Ok(format!(
+        "Switched to profile '{profile_name}' ({enabled_cnt} enabled, {disabled_cnt} disabled)"
+    ))
 }
 
 pub fn uninstall_mod(installed: &mut InstalledMod) -> Result<(), String> {
@@ -612,6 +705,7 @@ mod tests {
         let cfg = LauncherConfig {
             catalog_url: String::new(),
             game_dir: Some(game_dir.clone()),
+            ..LauncherConfig::default()
         };
 
         let entry_v1 = ModEntry {
@@ -636,6 +730,8 @@ mod tests {
             virustotal_url: None,
             github_repo: None,
             github_asset_filter: None,
+            downloads: 0,
+            available_releases: Vec::new(),
         };
 
         let installed_v1 = install_mod(&entry_v1, &paths, &cfg, None).unwrap();

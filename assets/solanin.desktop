@@ -2,7 +2,8 @@
 Type=Application
 Name=Solanin
 Comment=Plugin launcher for Ages of Conflict
-Exec=solanin
+Exec=solanin %u
 Icon=solanin
 Categories=Game;
 Terminal=false
+MimeType=x-scheme-handler/solanin;

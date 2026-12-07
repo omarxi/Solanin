@@ -39,12 +39,13 @@ pub fn ensure_appimage_desktop_shortcut() {
          Type=Application\n\
          Name=Solanin\n\
          Comment=Plugin launcher for Ages of Conflict\n\
-         Exec=\"{escaped_exec}\" %U\n\
+         Exec=\"{escaped_exec}\" %u\n\
          TryExec={appimage_path}\n\
          Icon=solanin\n\
          Categories=Game;\n\
          Terminal=false\n\
-         StartupWMClass=Solanin\n"
+         StartupWMClass=Solanin\n\
+         MimeType=x-scheme-handler/solanin;\n"
     );
 
     let desktop_file = apps_dir.join("solanin.desktop");
@@ -55,6 +56,9 @@ pub fn ensure_appimage_desktop_shortcut() {
     if needs_write && std::fs::write(&desktop_file, desktop_content).is_ok() {
         let _ = std::process::Command::new("update-desktop-database")
             .arg(&apps_dir)
+            .output();
+        let _ = std::process::Command::new("xdg-mime")
+            .args(["default", "solanin.desktop", "x-scheme-handler/solanin"])
             .output();
     }
 }

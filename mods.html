@@ -176,6 +176,13 @@
         <button class="btn small" id="fCommunity" onclick="setFilter('community')">Community (<span id="cCommunity">0</span>)</button>
       </div>
       <div class="toolbar-right">
+        <select class="search" id="sortSelect" style="width:auto; padding:6px 10px; font-size:0.84rem;" onchange="renderMods()">
+          <option value="featured">Sort: Featured</option>
+          <option value="updated">Sort: Recently Updated</option>
+          <option value="popular">Sort: Most Popular</option>
+          <option value="az">Sort: Name (A–Z)</option>
+        </select>
+        <button class="btn small" id="activeTagBtn" style="display:none; border-color:var(--blue); color:var(--blue);" onclick="setTagFilter('')"></button>
         <button class="btn small active" id="vGrid" onclick="setView('grid')">Grid</button>
         <button class="btn small" id="vList" onclick="setView('list')">List</button>
       </div>
@@ -311,6 +318,7 @@
   <script>
     let mods = [];
     let filterMode = "all";
+    let tagFilter = "";
     let viewMode = "grid";
     let supabaseUrl = "";
     let supabaseAnonKey = "";
@@ -444,6 +452,16 @@
               }
             }
           }
+          const stRes = await fetch(`${supabaseUrl}/rest/v1/mod_stats?select=mod_id,downloads`, {
+            headers: { apikey: supabaseAnonKey, Authorization: `Bearer ${supabaseAnonKey}` }
+          });
+          if (stRes.ok) {
+            const stats = await stRes.json();
+            for (const st of stats) {
+              const target = mods.find((m) => m.id === st.mod_id);
+              if (target) target.downloads = Number(st.downloads || 0);
+            }
+          }
         } catch (_) {}
       }
       renderMods();
@@ -560,8 +578,26 @@
       return "assets/icon.png";
     }
 
+    function setTagFilter(tag) {
+      tagFilter = tag || "";
+      const btn = document.getElementById("activeTagBtn");
+      if (btn) {
+        btn.style.display = tagFilter ? "inline-flex" : "none";
+        btn.textContent = tagFilter ? `Tag: ${tagFilter} ✕` : "";
+      }
+      renderMods();
+    }
+
+    function formatCount(n) {
+      n = Number(n || 0);
+      if (n >= 1000000) return (n / 1000000).toFixed(1) + "M";
+      if (n >= 1000) return (n / 1000).toFixed(1) + "k";
+      return String(n);
+    }
+
     function renderMods() {
       const q = document.getElementById("searchInput").value.trim().toLowerCase();
+      const sortBy = document.getElementById("sortSelect")?.value || "featured";
       const officialCount = mods.filter((m) => !m.user_submitted).length;
       const communityCount = mods.filter((m) => m.user_submitted).length;
       document.getElementById("cAll").textContent = mods.length;
@@ -571,13 +607,25 @@
       const filtered = mods.filter((m) => {
         if (filterMode === "official" && m.user_submitted) return false;
         if (filterMode === "community" && !m.user_submitted) return false;
+        if (tagFilter && !(Array.isArray(m.tags) && m.tags.some((t) => String(t).toLowerCase() === tagFilter.toLowerCase()))) {
+          return false;
+        }
         return (
           !q ||
           (m.name || "").toLowerCase().includes(q) ||
           (m.author || "").toLowerCase().includes(q) ||
-          (m.summary || "").toLowerCase().includes(q)
+          (m.summary || "").toLowerCase().includes(q) ||
+          (Array.isArray(m.tags) && m.tags.some((t) => String(t).toLowerCase().includes(q)))
         );
       });
+
+      if (sortBy === "updated") {
+        filtered.sort((a, b) => String(b.updated_at || "").localeCompare(String(a.updated_at || "")) || String(a.name || "").localeCompare(String(b.name || "")));
+      } else if (sortBy === "popular") {
+        filtered.sort((a, b) => Number(b.downloads || 0) - Number(a.downloads || 0) || String(a.name || "").localeCompare(String(b.name || "")));
+      } else if (sortBy === "az") {
+        filtered.sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+      }
 
       const container = document.getElementById("modContainer");
       if (!filtered.length) {
@@ -595,13 +643,18 @@
                 <div>
                   <h3 class="mod-title">${escapeHtml(m.name)}</h3>
                   <div class="mod-meta">
-                    v${escapeHtml(m.version)}${m.author ? " · " + escapeHtml(m.author) : ""}
+                    v${escapeHtml(m.version)}${m.author ? " · " + escapeHtml(m.author) : ""}${m.downloads > 0 ? " · ↓ " + formatCount(m.downloads) : ""}
                     ${m.user_submitted ? ` · <strong style="color:var(--amber);">COMMUNITY UPLOADED</strong>` : ""}
                     ${normalizeGitHubRepo(m.github_repo) ? ` · <strong style="color:var(--blue);">GitHub</strong>` : ""}
                   </div>
                 </div>
               </div>
               ${viewMode === "grid" && m.summary ? `<p class="mod-summary" style="margin-top:10px;">${escapeHtml(m.summary)}</p>` : ""}
+              ${Array.isArray(m.tags) && m.tags.length ? `
+                <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:8px;">
+                  ${m.tags.map((t) => `<button type="button" class="btn small" style="padding:2px 8px; font-size:0.75rem; color:var(--muted);" onclick="setTagFilter('${escapeAttr(String(t).replace(/'/g, "\\'"))}')">${escapeHtml(t)}</button>`).join("")}
+                </div>
+              ` : ""}
             </div>
             <div class="mod-actions">
               <button class="btn small" onclick="openDetail(${idx})">Details</button>
@@ -687,9 +740,12 @@
           </div>
         ` : (m.user_submitted ? `<div style="margin-bottom:10px;"><strong style="color:var(--amber);">COMMUNITY UPLOADED</strong>${safeVt ? ` · <a href="${escapeAttr(safeVt)}" target="_blank" rel="noopener" style="color:var(--blue); text-decoration:underline;">VirusTotal</a>` : ""}</div>` : "")}
         <p style="margin-top:0; color:#cfd5e0; font-size:0.93rem;">
-          Want to install the <strong>Solanin</strong> app instead? It automatically installs BepInEx, keeps your plugins updated, and lets you enable or disable them anytime.
+          Already have <strong>Solanin</strong> installed? Open this plugin directly in the app, or download Solanin below.
         </p>
-        <div style="display:flex; gap:10px; flex-wrap:wrap; margin: 14px 0;">
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin: 12px 0;">
+          <a class="btn" style="background:var(--green); border-color:var(--green); color:#09130d;" href="solanin://install/${encodeURIComponent(m.id)}">Open in Solanin App</a>
+        </div>
+        <div style="display:flex; gap:10px; flex-wrap:wrap; margin: 10px 0 14px;">
           <a class="btn primary" href="https://github.com/omarxi/Solanin/releases/latest/download/solanin-setup.exe">Get Solanin (Windows)</a>
           <a class="btn" href="https://github.com/omarxi/Solanin/releases/latest/download/solanin-x86_64.AppImage">Get Solanin (Linux)</a>
           <a class="btn" href="https://github.com/omarxi/Solanin/releases/latest/download/Solanin-macos.zip">Get Solanin (macOS)</a>

@@ -1,4 +1,6 @@
-use crate::net::{download_bytes_limited, open_external_url, shared_client};
+use crate::net::{
+    download_bytes_limited, download_bytes_with_progress, open_external_url, shared_client,
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -213,10 +215,14 @@ pub fn take_post_update_notes(data_dir: &std::path::Path) -> Option<(String, Str
     Some((version, body))
 }
 
-pub fn apply_update_and_restart(
+pub fn apply_update_and_restart<F>(
     info: &AppUpdateInfo,
     data_dir: &std::path::Path,
-) -> Result<(), String> {
+    mut on_progress: F,
+) -> Result<(), String>
+where
+    F: FnMut(u64, Option<u64>, f64),
+{
     #[cfg(target_os = "linux")]
     {
         if let Ok(appimage) = std::env::var("APPIMAGE") {
@@ -226,11 +232,12 @@ pub fn apply_update_and_restart(
             };
             let target = std::path::PathBuf::from(&appimage);
             let tmp = target.with_extension("AppImage.new");
-            let bytes = download_bytes_limited(
+            let bytes = download_bytes_with_progress(
                 url,
                 MAX_UPDATER_DOWNLOAD_BYTES,
                 Duration::from_secs(180),
                 false,
+                &mut on_progress,
             )?;
             verify_update_checksum(
                 &bytes,
@@ -277,11 +284,12 @@ pub fn apply_update_and_restart(
                     .collect();
                 let setup_path =
                     std::env::temp_dir().join(format!("solanin-setup-{safe_ver}.exe"));
-                let bytes = download_bytes_limited(
+                let bytes = download_bytes_with_progress(
                     setup_url,
                     MAX_UPDATER_DOWNLOAD_BYTES,
                     Duration::from_secs(180),
                     false,
+                    &mut on_progress,
                 )?;
                 verify_update_checksum(
                     &bytes,
@@ -303,11 +311,12 @@ pub fn apply_update_and_restart(
         if let Some(ref exe_url) = info.exe_url {
             let old_exe = current_exe.with_extension("exe.old");
             let _ = std::fs::remove_file(&old_exe);
-            let bytes = download_bytes_limited(
+            let bytes = download_bytes_with_progress(
                 exe_url,
                 MAX_UPDATER_DOWNLOAD_BYTES,
                 Duration::from_secs(180),
                 false,
+                &mut on_progress,
             )?;
             verify_update_checksum(
                 &bytes,
@@ -333,7 +342,7 @@ pub fn apply_update_and_restart(
 
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        let _ = data_dir;
+        let _ = (data_dir, on_progress);
         let _ = open_external_url(&info.html_url);
         Ok(())
     }

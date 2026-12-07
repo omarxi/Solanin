@@ -1,19 +1,23 @@
-use crate::app::ModLauncherApp;
+use crate::app::{make_local_mod_entry, ModLauncherApp};
 use crate::github::{normalize_github_repo, repo_releases_url, repo_web_url};
 use crate::mod_manager::find_catalog_match;
-use crate::models::{InstallTarget, ModEntry};
+use crate::models::ModEntry;
 use crate::net::open_external_url;
-use crate::ui::{
-    card_frame, primary_button, ACCENT_AMBER, ACCENT_BLUE, ACCENT_GREEN, ACCENT_RED, BG_MAIN,
-    TEXT_MUTED,
-};
+use crate::profiles::encode_profile_share_code;
+use crate::ui::theme::{card_frame, primary_button};
 use eframe::egui::{self, RichText};
 
 pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
-    let installed_ids: Vec<String> = app.state.installed.keys().cloned().collect();
+    let p = app.palette();
+    app.state.ensure_profiles_initialized();
+    let is_default_profile = app.state.is_default_profile_active();
+    let visible_ids: Vec<String> = app.state.active_profile_mod_ids();
+    let total_installed = app.state.installed.len();
 
-    let available_updates: Vec<ModEntry> = installed_ids
-        .iter()
+    let available_updates: Vec<ModEntry> = app
+        .state
+        .installed
+        .keys()
         .filter_map(|id| {
             let inst = app.state.installed.get(id)?;
             app.catalog
@@ -24,20 +28,123 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
         })
         .collect();
 
+    let mut remove_from_profile_id: Option<String> = None;
+
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(BG_MAIN)
+                .fill(p.bg_main)
                 .inner_margin(egui::Margin::symmetric(24.0, 18.0)),
         )
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Installed Plugins").size(20.0).strong());
+                ui.add_space(6.0);
+
+                // Compact Profile selector right next to "Installed Plugins"
+                let active_name = app.state.active_profile.clone();
+                let profile_names: Vec<String> =
+                    app.state.profiles.iter().map(|pr| pr.name.clone()).collect();
+                let mut switch_to: Option<String> = None;
+
+                egui::ComboBox::from_id_salt("active_profile_combo")
+                    .selected_text(&active_name)
+                    .width(150.0)
+                    .show_ui(ui, |ui| {
+                        for pname in &profile_names {
+                            if ui.selectable_label(pname == &active_name, pname).clicked()
+                                && pname != &active_name
+                            {
+                                switch_to = Some(pname.clone());
+                            }
+                        }
+                    });
+                if let Some(target) = switch_to {
+                    app.switch_profile(&target);
+                }
+
+                if ui
+                    .button("+ New")
+                    .on_hover_text("Create a new mod profile / playset")
+                    .clicked()
+                {
+                    app.new_profile_name.clear();
+                    app.new_profile_selected_mods.clear();
+                    app.create_profile_open = true;
+                }
+
+                if !is_default_profile {
+                    let unadded_count = total_installed.saturating_sub(visible_ids.len());
+                    let add_lbl = if unadded_count > 0 {
+                        format!("+ Add Mods ({unadded_count})")
+                    } else {
+                        "+ Add Mods".to_string()
+                    };
+                    if ui
+                        .add(primary_button(p, &add_lbl, p.accent_primary))
+                        .on_hover_text("Add installed plugins into this profile")
+                        .clicked()
+                    {
+                        app.add_mods_profile_search.clear();
+                        app.add_mods_profile_selected.clear();
+                        app.add_mods_profile_open = true;
+                    }
+                }
+
+                ui.menu_button(RichText::new("...").strong(), |ui| {
+                    ui.set_min_width(165.0);
+                    if ui
+                        .button("Share Code")
+                        .on_hover_text("Export enabled catalog plugins as a shareable modpack code")
+                        .clicked()
+                    {
+                        app.state.sync_active_profile_from_installed();
+                        if let Some(prof) = app
+                            .state
+                            .profiles
+                            .iter()
+                            .find(|pr| pr.name == app.state.active_profile)
+                        {
+                            match encode_profile_share_code(prof) {
+                                Ok(code) => {
+                                    ctx.copy_text(code.clone());
+                                    app.share_code_modal = Some((prof.name.clone(), code));
+                                    app.status_message =
+                                        "Copied modpack share code to clipboard".to_string();
+                                }
+                                Err(e) => app.status_message = e,
+                            }
+                        }
+                        ui.close_menu();
+                    }
+                    if ui
+                        .button("Import Pack")
+                        .on_hover_text("Import a friend's modpack share code")
+                        .clicked()
+                    {
+                        app.import_code_input.clear();
+                        app.import_code_preview = None;
+                        app.import_code_error = None;
+                        app.import_code_open = true;
+                        ui.close_menu();
+                    }
+                    if app.state.profiles.len() > 1 && !is_default_profile {
+                        ui.separator();
+                        if ui
+                            .button(RichText::new("Delete Profile").color(p.accent_red))
+                            .clicked()
+                        {
+                            app.delete_active_profile();
+                            ui.close_menu();
+                        }
+                    }
+                });
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(
                             !app.busy,
-                            primary_button("+ Add Local .dll / .zip", ACCENT_BLUE),
+                            primary_button(p, "+ Add Local .dll / .zip", p.accent_primary),
                         )
                         .clicked()
                     {
@@ -45,41 +152,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                             .add_filter("Plugin files", &["dll", "zip"])
                             .pick_file()
                         {
-                            let stem = path
-                                .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("custom-plugin")
-                                .to_string();
-                            let id = format!(
-                                "local-{}",
-                                stem.to_lowercase()
-                                    .chars()
-                                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-                                    .collect::<String>()
-                            );
-                            let entry = ModEntry {
-                                id,
-                                name: stem,
-                                version: "local".to_string(),
-                                author: "Local".to_string(),
-                                summary: String::new(),
-                                description: String::new(),
-                                instructions: String::new(),
-                                download_url: format!("file://{}", path.display()),
-                                icon_url: None,
-                                previews: Vec::new(),
-                                image_url: None,
-                                video_url: None,
-                                sha256: None,
-                                install_target: InstallTarget::BepInExPlugins,
-                                tags: Vec::new(),
-                                updated_at: String::new(),
-                                changelog: Vec::new(),
-                                user_submitted: false,
-                                virustotal_url: None,
-                                github_repo: None,
-                                github_asset_filter: None,
-                            };
+                            let entry = make_local_mod_entry(&path);
                             app.trigger_install_mod(entry, ctx.clone());
                         }
                     }
@@ -89,8 +162,9 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                             .add_enabled(
                                 !app.busy,
                                 primary_button(
+                                    p,
                                     &format!("Update All ({})", available_updates.len()),
-                                    ACCENT_AMBER,
+                                    p.accent_amber,
                                 ),
                             )
                             .clicked()
@@ -110,18 +184,55 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     }
                 });
             });
-            ui.add_space(8.0);
 
-            if installed_ids.is_empty() {
+            ui.add_space(12.0);
+
+            if total_installed == 0 {
                 ui.label(
-                    RichText::new("No plugins installed yet. Head to Browse to install one.")
-                        .color(TEXT_MUTED),
+                    RichText::new(
+                        "No plugins installed yet. Head to Browse, or drag & drop a .dll / .zip file anywhere onto Solanin.",
+                    )
+                    .color(p.text_muted),
                 );
                 return;
             }
 
+            if visible_ids.is_empty() && !is_default_profile {
+                card_frame(p, false).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "No plugins added to profile '{}' yet.",
+                                app.state.active_profile
+                            ))
+                            .size(15.0)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Add the installed plugins you want in this profile, then enable or disable them anytime.",
+                            )
+                            .small()
+                            .color(p.text_muted),
+                        );
+                        ui.add_space(10.0);
+                        if ui
+                            .add(primary_button(p, "+ Add Installed Mods", p.accent_primary))
+                            .clicked()
+                        {
+                            app.add_mods_profile_search.clear();
+                            app.add_mods_profile_selected.clear();
+                            app.add_mods_profile_open = true;
+                        }
+                    });
+                });
+                return;
+            }
+
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for id in installed_ids {
+                for id in visible_ids {
                     let Some(inst) = app.state.installed.get(&id).cloned() else {
                         continue;
                     };
@@ -132,7 +243,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                         .filter(|m| m.version != inst.version)
                         .cloned();
 
-                    card_frame(false).show(ui, |ui| {
+                    card_frame(p, false).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
@@ -150,7 +261,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                             ))
                                             .small()
                                             .strong()
-                                            .color(ACCENT_AMBER),
+                                            .color(p.accent_amber),
                                         );
                                     }
                                 });
@@ -170,7 +281,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                 if !instr.is_empty() {
                                     status_txt.push_str(&format!("  ·  {instr}"));
                                 }
-                                ui.label(RichText::new(status_txt).small().color(TEXT_MUTED));
+                                ui.label(RichText::new(status_txt).small().color(p.text_muted));
                             });
 
                             ui.with_layout(
@@ -180,7 +291,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                         .as_ref()
                                         .is_some_and(|m| !m.user_submitted);
                                     ui.menu_button(RichText::new("...").strong(), |ui| {
-                                        ui.set_min_width(165.0);
+                                        ui.set_min_width(175.0);
                                         if ui.button("Check Folder").clicked() {
                                             let _ = open::that(&inst.staging_dir);
                                             ui.close_menu();
@@ -219,8 +330,19 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                             ui.close_menu();
                                         }
                                         ui.separator();
+                                        if !is_default_profile
+                                            && ui
+                                                .button("Remove from Profile")
+                                                .on_hover_text(
+                                                    "Removes this plugin from the current profile without uninstalling it",
+                                                )
+                                                .clicked()
+                                        {
+                                            remove_from_profile_id = Some(id.clone());
+                                            ui.close_menu();
+                                        }
                                         if ui
-                                            .button(RichText::new("Uninstall").color(ACCENT_RED))
+                                            .button(RichText::new("Uninstall").color(p.accent_red))
                                             .clicked()
                                         {
                                             app.confirm_uninstall =
@@ -229,11 +351,11 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                         }
                                     });
                                     let (lbl, col) = if inst.enabled {
-                                        ("Enabled", ACCENT_GREEN)
+                                        ("Enabled", p.accent_green)
                                     } else {
-                                        ("Disabled", ACCENT_RED)
+                                        ("Disabled", p.accent_red)
                                     };
-                                    if ui.add(primary_button(lbl, col)).clicked() {
+                                    if ui.add(primary_button(p, lbl, col)).clicked() {
                                         app.toggle_mod_enabled(&id);
                                     }
                                     if let Some(up) = update_entry {
@@ -241,8 +363,9 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                             .add_enabled(
                                                 !app.busy,
                                                 primary_button(
+                                                    p,
                                                     &format!("Update (v{})", up.version),
-                                                    ACCENT_AMBER,
+                                                    p.accent_amber,
                                                 ),
                                             )
                                             .clicked()
@@ -271,7 +394,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                         if ui
                                             .add_enabled(
                                                 !app.busy,
-                                                primary_button(switch_lbl, ACCENT_BLUE),
+                                                primary_button(p, switch_lbl, p.accent_primary),
                                             )
                                             .on_hover_text(format!(
                                                 "Switch from local plugin to {} v{} so it receives updates",
@@ -289,6 +412,19 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     });
                     ui.add_space(6.0);
                 }
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Tip: Drag and drop any .dll or .zip file onto Solanin to install it.",
+                    )
+                    .small()
+                    .color(p.text_muted),
+                );
             });
         });
+
+    if let Some(id) = remove_from_profile_id {
+        app.remove_mod_from_active_profile(&id);
+    }
 }

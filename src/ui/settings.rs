@@ -1,27 +1,168 @@
 use crate::app::ModLauncherApp;
 use crate::catalog::save_state;
 use crate::mod_manager::{import_untracked_plugins, is_bepinex_installed};
-use crate::models::DEFAULT_CATALOG_URL;
+use crate::models::{AppTheme, DEFAULT_CATALOG_URL};
 use crate::net::open_external_url;
 use crate::paths::detect_game_dir;
-use crate::ui::{card_frame, primary_button, ACCENT_BLUE, BG_MAIN, TEXT_MUTED};
-use eframe::egui::{self, RichText};
+use crate::ui::theme::{card_frame, palette, primary_button, ThemePalette};
+use eframe::egui::{self, RichText, Rounding, Stroke};
 use std::path::PathBuf;
 
+fn draw_theme_card(
+    ui: &mut egui::Ui,
+    active_palette: ThemePalette,
+    candidate: AppTheme,
+    selected: bool,
+    card_width: f32,
+) -> bool {
+    let preview = palette(candidate);
+    let inner_w = (card_width - 24.0).max(160.0);
+    let resp = card_frame(active_palette, selected)
+        .show(ui, |ui| {
+            ui.set_width(inner_w);
+            ui.set_min_height(78.0);
+            ui.vertical(|ui| {
+                ui.set_width(inner_w);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(candidate.label())
+                            .size(14.0)
+                            .strong()
+                            .color(if selected {
+                                active_palette.accent_primary
+                            } else {
+                                active_palette.text_primary
+                            }),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if selected {
+                            ui.label(
+                                RichText::new("Active")
+                                    .small()
+                                    .strong()
+                                    .color(active_palette.accent_green),
+                            );
+                        } else if preview.is_light {
+                            ui.label(
+                                RichText::new("Light")
+                                    .small()
+                                    .color(active_palette.text_muted),
+                            );
+                        }
+                    });
+                });
+                ui.add_space(2.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(candidate.description())
+                            .small()
+                            .color(active_palette.text_muted),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+
+                // Mini color swatch bar previewing the theme's palette
+                ui.horizontal(|ui| {
+                    let swatches = [
+                        preview.bg_main,
+                        preview.bg_card,
+                        preview.accent_primary,
+                        preview.accent_green,
+                        preview.text_primary,
+                    ];
+                    let r = Rounding::same(3.0);
+                    for col in swatches {
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(22.0, 14.0), egui::Sense::hover());
+                        ui.painter().rect(
+                            rect,
+                            r,
+                            col,
+                            Stroke::new(1.0_f32, active_palette.border_subtle),
+                        );
+                    }
+                });
+            });
+        })
+        .response
+        .interact(egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.clicked()
+}
+
 pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
+    let p = app.palette();
+    let mut chosen_theme: Option<AppTheme> = None;
+
     egui::CentralPanel::default()
         .frame(
             egui::Frame::none()
-                .fill(BG_MAIN)
+                .fill(p.bg_main)
                 .inner_margin(egui::Margin::symmetric(24.0, 18.0)),
         )
         .show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.set_max_width(680.0);
+                ui.set_max_width(720.0);
                 ui.label(RichText::new("Settings").size(20.0).strong());
                 ui.add_space(10.0);
 
-                card_frame(false).show(ui, |ui| {
+                // Appearance / Theme Switcher
+                card_frame(p, false).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("Appearance & Theme").strong());
+                    ui.label(
+                        RichText::new(
+                            "Scroll and pick a theme for Solanin.",
+                        )
+                        .small()
+                        .color(p.text_muted),
+                    );
+                    ui.add_space(8.0);
+
+                    let avail_w = ui.available_width();
+                    let cols: usize = if avail_w >= 540.0 { 2 } else { 1 };
+                    let spacing = 10.0_f32;
+                    let scroll_gutter = 14.0_f32;
+                    let card_w = ((avail_w - scroll_gutter - spacing * (cols as f32 - 1.0))
+                        / cols as f32)
+                        .floor()
+                        .max(200.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt("theme_grid_scroll")
+                        .max_height(245.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            egui::Grid::new("theme_grid")
+                                .num_columns(cols)
+                                .spacing([spacing, spacing])
+                                .show(ui, |ui| {
+                                    for (idx, &theme) in AppTheme::ALL.iter().enumerate() {
+                                        if draw_theme_card(
+                                            ui,
+                                            p,
+                                            theme,
+                                            app.state.config.theme == theme,
+                                            card_w,
+                                        ) {
+                                            chosen_theme = Some(theme);
+                                        }
+                                        if (idx + 1) % cols == 0 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                    if !AppTheme::ALL.len().is_multiple_of(cols) {
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                });
+
+                ui.add_space(14.0);
+
+                // Paths & BepInEx
+                card_frame(p, false).show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
                     ui.horizontal(|ui| {
@@ -49,19 +190,20 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                         if ui.button("Browse...").clicked() {
                             let mut dlg = rfd::FileDialog::new();
                             if !app.game_dir_input.trim().is_empty() {
-                                let p = PathBuf::from(app.game_dir_input.trim());
-                                if p.exists() {
-                                    dlg = dlg.set_directory(p);
+                                let path = PathBuf::from(app.game_dir_input.trim());
+                                if path.exists() {
+                                    dlg = dlg.set_directory(path);
                                 }
                             }
                             if let Some(folder) = dlg.pick_folder() {
                                 app.game_dir_input = folder.display().to_string();
-                                app.status_message = "Selected game folder (click Save Settings)".to_string();
+                                app.status_message =
+                                    "Selected game folder (click Save Settings)".to_string();
                             }
                         }
                         if ui.button("Auto-Detect").clicked() {
-                            if let Some(p) = detect_game_dir() {
-                                app.game_dir_input = p.display().to_string();
+                            if let Some(found) = detect_game_dir() {
+                                app.game_dir_input = found.display().to_string();
                                 app.status_message = "Detected game folder".to_string();
                             } else {
                                 app.status_message = "Could not find game folder".to_string();
@@ -71,7 +213,10 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                     ui.add_space(14.0);
 
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add(primary_button("Save Settings", ACCENT_BLUE)).clicked() {
+                        if ui
+                            .add(primary_button(p, "Save Settings", p.accent_primary))
+                            .clicked()
+                        {
                             app.state.config.catalog_url =
                                 app.catalog_url_input.trim().to_string();
                             app.state.config.game_dir = if app.game_dir_input.trim().is_empty() {
@@ -87,8 +232,11 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                                         &app.catalog,
                                     );
                                     if imported > 0 {
+                                        app.state.sync_active_profile_from_installed();
                                         let _ = save_state(&app.paths, &app.state);
                                     }
+                                    app.refresh_config_list();
+                                    app.refresh_logs();
                                     app.status_message = "Settings saved".to_string();
                                     if let Some(ref game_dir) = app.state.config.game_dir.clone() {
                                         if !is_bepinex_installed(game_dir) {
@@ -140,12 +288,13 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                         Some(_) => "BepInEx: Not installed".to_string(),
                         None => "BepInEx: Set game folder first".to_string(),
                     };
-                    ui.label(RichText::new(bepinex_status).small().color(TEXT_MUTED));
+                    ui.label(RichText::new(bepinex_status).small().color(p.text_muted));
                 });
 
                 ui.add_space(14.0);
 
-                card_frame(false).show(ui, |ui| {
+                // About & Updates
+                card_frame(p, false).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("About Solanin").strong());
                     ui.add_space(4.0);
@@ -155,7 +304,7 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                             env!("CARGO_PKG_VERSION")
                         ))
                         .small()
-                        .color(TEXT_MUTED),
+                        .color(p.text_muted),
                     );
                     ui.add_space(10.0);
                     ui.horizontal_wrapped(|ui| {
@@ -178,4 +327,8 @@ pub fn draw(app: &mut ModLauncherApp, ctx: &egui::Context) {
                 });
             });
         });
+
+    if let Some(t) = chosen_theme {
+        app.set_theme(t, ctx);
+    }
 }
